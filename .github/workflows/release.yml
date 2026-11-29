@@ -56,9 +56,8 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           brew install ffmpeg-full
-          # Older runner FreeType cannot parse macOS 15 PingFang HVF fonts.
-          brew upgrade freetype
-          brew list --versions freetype
+          # Install public PingFang instead of relying on private macOS UI fonts.
+          swift scripts/ci-fonts.swift
           printf '1\n00:00:00,000 --> 00:00:01,000\n中文翻译字幕 日本語の翻訳字幕\n' > "$RUNNER_TEMP/font-check.srt"
           "$(brew --prefix ffmpeg-full)/bin/ffmpeg" -hide_banner -f lavfi -i color=black:s=320x180:d=1 -vf "subtitles=$RUNNER_TEMP/font-check.srt:force_style='FontName=Arial'" -frames:v 1 -f null -
           echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
