@@ -16,6 +16,7 @@ jobs:
       - name: Install build-test dependency
         run: |
           brew install ffmpeg-full
+          brew install --cask font-noto-sans-cjk
           echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
       - name: Test
         run: |
