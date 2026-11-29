@@ -331,3 +331,14 @@ def test_shared_video_duration_fallback_and_invalid():
     assert video_duration({"format": {"duration": "2"}}, {}) == 2
     with pytest.raises(UserError):
         video_duration({"format": {"duration": "2"}}, {"duration": "NaN"})
+
+
+def test_subtitle_filter_prefers_installed_public_cjk_font(monkeypatch, tmp_path):
+    from ytdock.burn import subtitle_filter
+
+    font = tmp_path / "Library/Fonts/NotoSansCJK.ttc"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(Path, "is_file", lambda self: self == font)
+    assert "FontName=Noto Sans CJK SC" in subtitle_filter(Path("captions.srt"))
+    monkeypatch.setattr(Path, "is_file", lambda self: False)
+    assert "FontName=Arial" in subtitle_filter(Path("captions.srt"))

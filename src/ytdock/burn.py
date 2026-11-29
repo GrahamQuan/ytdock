@@ -12,7 +12,7 @@ from .subtitles import validate_srt
 
 STYLE = (
     "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,"
-    "Outline=0.7,Shadow=0,WrapStyle=2,FontName=Arial"
+    "Outline=0.7,Shadow=0,WrapStyle=2"
 )
 
 
@@ -21,7 +21,17 @@ def subtitle_filter(path, font_size=16):
     # enters FFmpeg's filter parser (which has multiple independent escaping layers).
     if path.name not in ("render-check.srt", "captions.srt"):
         raise ValueError("Unexpected subtitle filename")
-    return f"subtitles=filename='{path.name}':force_style='{STYLE},FontSize={font_size:g}'"
+    # CoreText may fall back to private PingFang HVF fonts that libass cannot read.
+    # Prefer a public CJK font when installed, retaining Arial otherwise.
+    font = "Arial"
+    for directory in (Path.home() / "Library/Fonts", Path("/Library/Fonts")):
+        if (directory / "NotoSansCJK.ttc").is_file():
+            font = "Noto Sans CJK SC"
+            break
+    return (
+        f"subtitles=filename='{path.name}':"
+        f"force_style='{STYLE},FontName={font},FontSize={font_size:g}'"
+    )
 
 
 def render_sample(directory, text, width, height, ffmpeg, font_size, pass_fds=(), *, strict=False):

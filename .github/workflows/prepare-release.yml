@@ -16,10 +16,7 @@ jobs:
       - name: Install build-test dependency
         run: |
           brew install ffmpeg-full
-          # Install public PingFang instead of relying on private macOS UI fonts.
-          swift scripts/ci-fonts.swift
-          printf '1\n00:00:00,000 --> 00:00:01,000\n中文翻译字幕 日本語の翻訳字幕\n' > "$RUNNER_TEMP/font-check.srt"
-          "$(brew --prefix ffmpeg-full)/bin/ffmpeg" -hide_banner -f lavfi -i color=black:s=320x180:d=1 -vf "subtitles=$RUNNER_TEMP/font-check.srt:force_style='FontName=Arial'" -frames:v 1 -f null -
+          brew install --cask font-noto-sans-cjk
           echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
       - name: Test
         run: |
