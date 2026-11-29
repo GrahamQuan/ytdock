@@ -132,6 +132,7 @@ def work(request: dict):
                 update=emit,
                 match_size=request.get("match_size", True),
                 confirm=confirm,
+                broad_compatibility=request.get("broad_compatibility", False),
             )
             result = {"stem": stem}
         emit({"result": result})

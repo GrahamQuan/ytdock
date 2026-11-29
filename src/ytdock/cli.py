@@ -57,6 +57,7 @@ def main():
         "--uninstall", action="store_true", help=t("uninstall_the_app_and_keep_your_videos")
     )
     actions.add_argument("--mac-preview", metavar="FILE", help=t("preview.help"))
+    parser.add_argument("--preview-h264", action="store_true", help=t("preview.broad"))
     parser.add_argument("--preview-quality", action="store_true", help=t("preview.quality"))
     parser.add_argument("--burn-forced", action="store_true", help=t("preview.burn"))
     parser.add_argument("--prefix", help=t("installation_prefix_default_local"))
@@ -65,6 +66,8 @@ def main():
     parser.add_argument("--ffprobe", help=t("preferred_ffprobe_executable"))
     args = parser.parse_args()
     media_options = dict(directory=args.ffmpeg_dir, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)
+    if args.preview_h264 and not args.mac_preview:
+        parser.error(t("preview.h264_requires_file"))
     if args.preview_quality and not args.mac_preview:
         parser.error(t("preview.quality_requires_file"))
     if args.burn_forced and not args.mac_preview:
@@ -90,6 +93,7 @@ def main():
                     burn_forced=args.burn_forced,
                     match_size=not args.preview_quality,
                     confirm=confirm_preview_size,
+                    broad_compatibility=args.preview_h264,
                 )
             )
             return 0

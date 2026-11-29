@@ -235,12 +235,22 @@ def dimensions(video):
     return tuple(max(2, 2 * round(side * scale / 2)) for side in (width, height))
 
 
-def compatible_video(video):
+def compatible_video(video, allow_hevc=False):
     avg, nominal = rates(video)
     return (
-        video.get("codec_name") == "h264"
-        and video.get("profile") in {"Constrained Baseline", "Baseline", "Main", "High"}
-        and 0 < video.get("level", 0) <= 41
+        (
+            (
+                video.get("codec_name") == "h264"
+                and video.get("profile") in {"Constrained Baseline", "Baseline", "Main", "High"}
+                and 0 < video.get("level", 0) <= 41
+            )
+            or (
+                allow_hevc
+                and video.get("codec_name") == "hevc"
+                and video.get("profile") == "Main"
+                and 0 < video.get("level", 0) <= 123
+            )
+        )
         and video.get("pix_fmt") == "yuv420p"
         and video.get("field_order") == "progressive"
         and video.get("sample_aspect_ratio") in ("1:1", None)
@@ -276,6 +286,9 @@ def reference_frames_fit(path, ffmpeg, video):
         "-",
     ]
     result = subprocess.run(args, capture_output=True)
+    if video["codec_name"] == "hevc":
+        tiers = re.findall(rb"general_tier_flag\s+[01]+ = (\d+)", result.stderr)
+        return result.returncode == 0 and bool(tiers) and all(int(tier) == 0 for tier in tiers)
     refs = re.findall(rb"max_num_ref_frames\s+[01]+ = (\d+)", result.stderr)
     macroblocks = math.ceil(video["width"] / 16) * math.ceil(video["height"] / 16)
     return result.returncode == 0 and refs and max(map(int, refs)) <= min(16, 32768 // macroblocks)
@@ -343,6 +356,12 @@ def color_filters(video):
             "format=yuv420p",
             "sidedata=mode=delete",
         ]
+    if (
+        (primaries, transfer, matrix) == ("bt709", "bt709", "bt709")
+        and not full
+        and pixel == "yuv420p"
+    ):
+        return ["setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=limited"]
     return [f"zscale={inputs}:{output}", "format=yuv420p"]
 
 
@@ -372,6 +391,50 @@ def read_source(path, ffprobe):
     }
 
 
+def select_encoder(ffmpeg, directory, width, height, update):
+    """Probe actual hardware access; an encoder listing alone is insufficient."""
+    encoders = invoke([ffmpeg, "-v", "error", "-encoders"]).decode()
+    if "hevc_videotoolbox" in encoders:
+        probe = [
+            ffmpeg,
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=s={width}x{height}:r=30",
+            "-frames:v",
+            "3",
+            "-c:v",
+            "hevc_videotoolbox",
+            "-profile:v",
+            "main",
+            "-b:v",
+            "1M",
+            "-allow_sw",
+            "0",
+            "-f",
+            "null",
+            "-",
+        ]
+        try:
+            result = subprocess.run(
+                probe, cwd=directory, stdin=subprocess.DEVNULL, capture_output=True, timeout=15
+            )
+            if result.returncode == 0:
+                if update:
+                    update({"notice": t("preview.hardware")})
+                return "hevc_videotoolbox"
+        except subprocess.TimeoutExpired:
+            pass
+    if "libx265" in encoders:
+        if update:
+            update({"notice": t("preview.software")})
+        return "libx265"
+    raise UserError(t("preview.hevc_unavailable"))
+
+
 def size_question(source_bytes, output_bytes, estimated):
     return t(
         "preview.estimated_size" if estimated else "preview.actual_size",
@@ -390,6 +453,7 @@ def convert(
     update=None,
     match_size=True,
     confirm=None,
+    broad_compatibility=False,
 ):
     path = Path(source["path"])
     video, audio, forced = source["video"], source["audio"], source["forced"]
@@ -415,7 +479,7 @@ def convert(
     )
     duration = max(end for _, end in before) - min(start for start, _ in before)
     source_bytes = path.stat().st_size
-    approved_bytes = source_bytes * 13 // 10
+    approved_bytes = source_bytes * 3 // 2
 
     def check_size(output_bytes, estimated):
         nonlocal approved_bytes
@@ -428,13 +492,18 @@ def convert(
             raise Cancelled(t("preview.declined") if confirm else question)
         approved_bytes = output_bytes
 
+    allow_hevc = match_size and not broad_compatibility
     vcopy = (
-        compatible_video(video)
+        compatible_video(video, allow_hevc)
         and cadence_ok
         and peak_ok
         and not burn_forced
         and reference_frames_fit(path, ffmpeg, video)
     )
+    encoder = "copy" if vcopy else "libx264"
+    if not vcopy and allow_hevc:
+        encoder = select_encoder(ffmpeg, directory, width, height, update)
+    output_codec = video["codec_name"] if vcopy else ("hevc" if allow_hevc else "h264")
     audio_rate = 160_000
     video_rate = None
     overhead = source_bytes * 0.02 + min(1500, source_bytes * 0.1)
@@ -470,9 +539,13 @@ def convert(
         video_rate,
         audio_rate,
         check_size,
+        encoder,
+        output_codec,
     )
     check_size(out.stat().st_size, False)
-    verify_preview(out, ffmpeg, ffprobe, width, height, audio, before, duration, update)
+    verify_preview(
+        out, ffmpeg, ffprobe, width, height, audio, before, duration, update, output_codec
+    )
     unchanged(source)
     return filename(path.stem, "local").removesuffix(" [local]") + ".preview"
 
@@ -493,6 +566,8 @@ def write_preview(
     video_rate,
     audio_rate,
     check_size,
+    encoder,
+    output_codec,
 ):
     acopy = audio is not None and compatible_audio(audio)
     out = directory / "verified.mp4"
@@ -519,7 +594,9 @@ def write_preview(
         # FFmpeg autorotation applies the display matrix before these filters.
         if video["width"] % 2 or video["height"] % 2:
             filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0")
-        filters += [f"scale={width}:{height}", "setsar=1", *color_filters(video)]
+        if (width, height) != (video["width"], video["height"]):
+            filters.append(f"scale={width}:{height}")
+        filters += ["setsar=1", *color_filters(video)]
         needed = {entry.partition("=")[0] for entry in filters}
         if forced:
             needed.add("overlay" if forced["codec_name"] in BITMAP_SUBTITLES else "ass")
@@ -562,15 +639,7 @@ def write_preview(
             "-map",
             "[preview]",
             "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-profile:v",
-            "high",
-            "-level:v",
-            "4.1",
-            "-refs",
-            "3",
+            encoder,
             "-maxrate",
             "20M",
             "-bufsize",
@@ -588,17 +657,33 @@ def write_preview(
             "-color_primaries",
             "bt709",
         ]
+        if encoder == "libx264":
+            args += ["-preset", "veryfast", "-profile:v", "high", "-level:v", "4.1", "-refs", "3"]
+        elif encoder == "libx265":
+            args += ["-preset", "fast", "-profile:v", "main"]
+        else:
+            args += ["-profile:v", "main", "-allow_sw", "0", "-max_ref_frames", "3"]
         if video_rate is None:
             args += ["-crf", "20"]
         else:
-            args += ["-b:v", str(video_rate), "-passlogfile", "preview-pass"]
-            run_ffmpeg(
-                [*args, "-pass", "1", "-an", "-f", "null", "-"],
-                duration,
-                lambda value: advance(value / 2),
-                directory,
-            )
-            args += ["-pass", "2"]
+            args += ["-b:v", str(video_rate)]
+            if encoder in ("libx264", "libx265"):
+                if encoder == "libx265":
+                    params = (
+                        "level-idc=4.1:high-tier=0:ref=3:stats=preview-pass:log-level=error:info=0"
+                    )
+                    first = ["-x265-params", params + ":pass=1"]
+                    second = ["-x265-params", params + ":pass=2"]
+                else:
+                    first = ["-passlogfile", "preview-pass", "-pass", "1"]
+                    second = ["-passlogfile", "preview-pass", "-pass", "2"]
+                run_ffmpeg(
+                    [*args, *first, "-an", "-f", "null", "-"],
+                    duration,
+                    lambda value: advance(value / 2),
+                    directory,
+                )
+                args += second
     if audio:
         args += ["-map", f"0:{audio['index']}", "-c:a", "copy" if acopy else "aac"]
         if not acopy:
@@ -619,41 +704,47 @@ def write_preview(
         "-map_chapters",
         "-1",
         "-tag:v",
-        "avc1",
+        "hvc1" if output_codec == "hevc" else "avc1",
         "-movflags",
         "+faststart",
         "-f",
         "mp4",
         str(out),
     ]
-    # CRF has no target bitrate. Sample the middle of longer videos with the
-    # actual export settings before committing to the full encode.
+    # Use three portions to reduce the influence of a static title or busy scene.
     if not vcopy and video_rate is None and duration >= 30:
-        sample_seconds = min(8, duration / 10)
+        sample_seconds = min(4, duration / 10)
         sample = directory / "estimate.mp4"
-        sample_args = args.copy()
-        sample_args[sample_args.index("-i") : sample_args.index("-i")] = [
-            "-ss",
-            str((duration - sample_seconds) / 2),
-        ]
-        sample_args[-1:] = ["-t", str(sample_seconds), str(sample)]
-        run_ffmpeg(sample_args, sample_seconds, lambda _: None, directory)
-        estimate = round(sample.stat().st_size * duration / sample_seconds)
-        sample.unlink()
-        check_size(estimate, True)
-    second_pass = video_rate is not None and not vcopy
+        sample_bytes = 0
+        for fraction in (0.1, 0.5, 0.9):
+            sample_args = args.copy()
+            input_index = sample_args.index("-i")
+            sample_args[input_index:input_index] = [
+                "-ss",
+                str((duration - sample_seconds) * fraction),
+            ]
+            sample_args[-1:] = ["-t", str(sample_seconds), str(sample)]
+            run_ffmpeg(sample_args, sample_seconds, lambda _: None, directory)
+            sample_bytes += sample.stat().st_size
+            sample.unlink()
+        check_size(round(sample_bytes * duration / (3 * sample_seconds)), True)
+    second_pass = video_rate is not None and encoder in ("libx264", "libx265")
     run_ffmpeg(args, duration, lambda v: advance((1 + v) / 2 if second_pass else v), directory)
 
 
-def verify_preview(out, ffmpeg, ffprobe, width, height, audio, before, duration, update):
+def verify_preview(
+    out, ffmpeg, ffprobe, width, height, audio, before, duration, update, output_codec
+):
     scan = phase(update, "stage.preview_check", 85, 90)
     result = inspect(out, ffprobe)
     picture = main_stream(result["streams"], "video")
     sound = main_stream(result["streams"], "audio")
     if (
         not picture
-        or not compatible_video(picture)
-        or picture["codec_tag_string"] != "avc1"
+        or not compatible_video(picture, output_codec == "hevc")
+        or picture["codec_name"] != output_codec
+        or picture["codec_tag_string"] != ("hvc1" if output_codec == "hevc" else "avc1")
+        or (output_codec == "hevc" and not reference_frames_fit(out, ffmpeg, picture))
         or (picture["width"], picture["height"]) != (width, height)
         or len(result["streams"]) != 1 + int(bool(audio))
         or (audio and (not sound or not compatible_audio(sound)))
@@ -702,6 +793,7 @@ def export(
     notify=print,
     match_size=True,
     confirm=None,
+    broad_compatibility=False,
 ):
     source = read_source(path, ffprobe)
     if audio := source["audio"]:
@@ -717,7 +809,14 @@ def export(
     task = Task(destination)
     try:
         stem = convert(
-            source, task.path, ffmpeg, ffprobe, burn_forced, match_size=match_size, confirm=confirm
+            source,
+            task.path,
+            ffmpeg,
+            ffprobe,
+            burn_forced,
+            match_size=match_size,
+            confirm=confirm,
+            broad_compatibility=broad_compatibility,
         )
         return publish(task.path / "verified.mp4", destination, stem)
     finally:

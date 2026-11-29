@@ -642,7 +642,7 @@ def test_mac_preview_tui_exports_report_2_profile(tmp_path, monkeypatch):
             assert record.status == "succeeded", record.reason
             output = Path(record.result["path"])
             assert output == tmp_path / "sample.preview.mp4"
-            assert output.stat().st_size <= source.stat().st_size * 1.3
+            assert output.stat().st_size <= source.stat().st_size * 1.5
             assert "100%" in screen.notification()
             assert record.result["path"] in screen.notification()
             assert not screen.processing
@@ -704,7 +704,7 @@ def test_mac_preview_oversize_decision(tmp_path, monkeypatch):
             await navigate(screen, pipe, "preview")
             pipe.send_text(str(source) + "\r")
             await until(lambda: screen.records and screen.records[0].status == "choosing")
-            pipe.send_text("\x1b[B\r")
+            pipe.send_text("\x1b[B\x1b[B\r")
             await until(lambda: questions)
             assert "Actual output" in questions.pop() and not list(tmp_path.glob("*.preview.mp4"))
             pipe.send_text(answer)
@@ -715,5 +715,5 @@ def test_mac_preview_oversize_decision(tmp_path, monkeypatch):
         assert asyncio.run(choose(lock, "n")) == "cancelled"
         assert not list(tmp_path.glob("*.preview.mp4"))
         assert asyncio.run(choose(lock, "y")) == "succeeded"
-    assert (tmp_path / "small.preview.mp4").stat().st_size * 10 > source.stat().st_size * 13
+    assert (tmp_path / "small.preview.mp4").stat().st_size * 10 > source.stat().st_size * 15
     assert not list(tmp_path.glob(".ytdock-task-*"))

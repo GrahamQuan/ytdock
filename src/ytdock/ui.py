@@ -264,6 +264,9 @@ async def select_local_export(info, downloads, *, preview):
     if preview and info["forced"]:
         options.append("preview.burn")
     if preview:
+        options.append("preview.broad")
+        if info["forced"]:
+            options.append("preview.broad_burn")
         options.append("preview.quality")
         if info["forced"]:
             options.append("preview.quality_burn")
@@ -304,7 +307,7 @@ async def select_local_export(info, downloads, *, preview):
                 if audio
                 else t("no_audio_no_track_will_be_added")
             )
-            return f"{audio_label} · {downloads}"
+            return f"{audio_label} · {downloads}\n{t('preview.size_tradeoff')}"
         audio_text = (
             t("no_audio_no_track_will_be_added")
             if audio is None

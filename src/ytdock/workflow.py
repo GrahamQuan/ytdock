@@ -80,12 +80,22 @@ async def run_mode(screen, mode):
                         {
                             "operation": "mac_preview",
                             "source": info,
-                            "match_size": option in ("preview.export", "preview.burn"),
-                            "burn_forced": option in ("preview.burn", "preview.quality_burn"),
+                            "match_size": option not in ("preview.quality", "preview.quality_burn"),
+                            "broad_compatibility": option
+                            in ("preview.broad", "preview.broad_burn"),
+                            "burn_forced": option
+                            in ("preview.burn", "preview.quality_burn", "preview.broad_burn"),
                         }
                     )
                     if option
-                    in ("preview.export", "preview.burn", "preview.quality", "preview.quality_burn")
+                    in (
+                        "preview.export",
+                        "preview.burn",
+                        "preview.broad",
+                        "preview.broad_burn",
+                        "preview.quality",
+                        "preview.quality_burn",
+                    )
                     else None
                 )
             elif mode == "aspect":

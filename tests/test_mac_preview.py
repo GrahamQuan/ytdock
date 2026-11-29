@@ -208,3 +208,105 @@ def test_preview_stalled_ffmpeg_exits_even_with_repeated_heartbeats(tmp_path):
     fake.chmod(0o755)
     with pytest.raises(UserError, match="FFmpeg"):
         run_ffmpeg([str(fake)], 2, lambda _: None, stall_timeout=0.25)
+
+
+@pytest.mark.parametrize("output_size,accept", [(300, False), (301, True), (301, False)])
+def test_size_confirmation_starts_above_150_percent(tmp_path, monkeypatch, output_size, accept):
+    from ytdock import preview
+    from ytdock.compression import identity
+    from ytdock.controller import Cancelled
+
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"x" * 200)
+    info = dict(
+        path=str(source),
+        identity=identity(source),
+        title="input",
+        video={"index": 0, "codec_name": "h264", "width": 64, "height": 48},
+        audio=None,
+        forced=None,
+    )
+    monkeypatch.setattr(preview, "invoke", lambda _: b" D.V... h264")
+    monkeypatch.setattr(preview, "packet_stats", lambda *args: ([[0, 1]], True, True, 180, 0))
+    monkeypatch.setattr(preview, "select_encoder", lambda *args: "libx265")
+    monkeypatch.setattr(preview, "verify_preview", lambda *args: None)
+    monkeypatch.setattr(
+        preview,
+        "write_preview",
+        lambda *args: (tmp_path / "verified.mp4").write_bytes(b"x" * output_size),
+    )
+    questions = []
+
+    def confirm(question):
+        questions.append(question)
+        return accept
+
+    if output_size > 300 and not accept:
+        with pytest.raises(Cancelled):
+            preview.convert(info, tmp_path, FFMPEG, FFPROBE, confirm=confirm)
+    else:
+        preview.convert(info, tmp_path, FFMPEG, FFPROBE, confirm=confirm)
+    assert len(questions) == (output_size > 300)
+    if questions:
+        assert "150.50" in questions[0]
+
+
+@requires_media
+def test_hevc_software_export_copy_and_broad_compatibility(tmp_path, monkeypatch):
+    from ytdock import preview
+
+    encoders = subprocess.check_output([FFMPEG, "-v", "error", "-encoders"])
+    if b"libx265" not in encoders:
+        pytest.skip("requires libx265")
+    monkeypatch.setattr(preview, "select_encoder", lambda *args: "libx265")
+    source = tmp_path / "source.mkv"
+    make("-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=2", "-c:v", "ffv1", source)
+    hevc = export(source, tmp_path, FFMPEG, FFPROBE)
+    stream = inspect(hevc, FFPROBE)["streams"][0]
+    assert (stream["codec_name"], stream["profile"], stream["codec_tag_string"]) == (
+        "hevc",
+        "Main",
+        "hvc1",
+    )
+    assert preview.compatible_video(stream, allow_hevc=True)
+    # A second export should copy the encoded track, without invoking an encoder.
+    monkeypatch.setattr(preview, "select_encoder", lambda *args: pytest.fail("Should copy HEVC"))
+    copied = export(hevc, tmp_path, FFMPEG, FFPROBE)
+
+    def stream_hash(path):
+        return subprocess.check_output(
+            [
+                FFMPEG,
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-map",
+                "0:v",
+                "-c",
+                "copy",
+                "-f",
+                "streamhash",
+                "-",
+            ]
+        )
+
+    assert stream_hash(hevc) == stream_hash(copied)
+    broad = export(hevc, tmp_path, FFMPEG, FFPROBE, broad_compatibility=True)
+    assert inspect(broad, FFPROBE)["streams"][0]["codec_name"] == "h264"
+    assert not list(tmp_path.glob(".ytdock-task-*"))
+
+
+def test_hevc_encoder_probe_fallback_and_missing_encoder(tmp_path, monkeypatch):
+    from ytdock import preview
+
+    monkeypatch.setattr(preview, "invoke", lambda _: b"hevc_videotoolbox libx265")
+    monkeypatch.setattr(
+        preview.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 1)
+    )
+    events = []
+    assert preview.select_encoder("ffmpeg", tmp_path, 640, 360, events.append) == "libx265"
+    assert events
+    monkeypatch.setattr(preview, "invoke", lambda _: b"libx264")
+    with pytest.raises(UserError):
+        preview.select_encoder("ffmpeg", tmp_path, 640, 360, events.append)
