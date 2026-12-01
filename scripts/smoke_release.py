@@ -65,6 +65,8 @@ def terminal_smoke(executable, env):
                 raise RuntimeError("冻结界面切换失败：" + received.decode(errors="replace"))
 
         os.write(master, b"draft-url\t\x1b[C\t")
+        wait_for("Paste a browser cURL request or M3U8 URL")
+        os.write(master, b"\x1b[Z\x1b[C\t")
         wait_for("Local Video File Path")
         os.write(master, b"\x0f")
         wait_for(" / 选择语言")
