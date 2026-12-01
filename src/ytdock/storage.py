@@ -161,17 +161,22 @@ def recover(downloads: Path) -> list[Path]:
     return residuals
 
 
-def publish(source: Path, downloads: Path, stem: str, extension=".mp4") -> Path:
+def sync_file(source: Path):
+    with source.open("rb") as file:
+        os.fsync(file.fileno())
+
+
+def publish(source: Path, downloads: Path, stem: str, extension=".mp4", *, synced=False) -> Path:
     caption_language = language_code(extension[1:-4]) if extension.endswith(".srt") else None
     safe_extension = extension == ".mp4" or (
         caption_language is not None and extension == f".{caption_language}.srt"
     )
     if not safe_extension or Path(stem).name != stem:
         raise ValueError("Invalid output name")
-    # Link is atomic and exclusive on the same filesystem. The verified file is
-    # already closed/fsynced; unlinking its temporary name cannot remove the output.
-    with source.open("rb") as file:
-        os.fsync(file.fileno())
+    # Link is atomic and exclusive on the same filesystem. Unlinking the
+    # temporary name after publication cannot remove the output.
+    if not synced:
+        sync_file(source)
     for index in range(100000):
         suffix = f" ({index})" if index else ""
         target = downloads / f"{stem}{suffix}{extension}"

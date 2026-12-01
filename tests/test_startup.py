@@ -11,7 +11,7 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from ytdock import check_process, cli, dependencies, storage
+from ytdock import check_process, cli, dependencies, storage, ui
 from ytdock.core import UserError
 from ytdock.i18n import set_language
 from ytdock.screen import Screen
@@ -138,7 +138,7 @@ def test_slow_startup_animates_then_enters_same_app(
             assert "FFmpeg" in rendered(screen) and "Ctrl+C" in rendered(screen)
             (tmp_path / f"startup-{language}.txt").write_text(rendered(screen))
             release.set()
-            await until(lambda: len(screen.pages) == 5)
+            await until(lambda: len(screen.pages) == len(ui.MODES) - 1)
             assert all(value == "ready" for value in startup.states.values())
             assert screen.app.full_screen
             pipe.send_text("\x03")
@@ -306,7 +306,7 @@ raise SystemExit(cli.main())
                     output += os.read(master, 65536)
                 except OSError:
                     break
-            if not failed and b"[Download]" in output and not cancelled:
+            if not failed and b"[YT Download]" in output and not cancelled:
                 os.write(master, b"\x03")
                 cancelled = True
             if process.poll() is not None:

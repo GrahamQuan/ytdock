@@ -10,7 +10,7 @@ from prompt_toolkit.output import DummyOutput
 from ytdock import ui
 from ytdock.controller import Cancelled
 from ytdock.core import Choice, FormatExpired, UserError
-from ytdock.i18n import set_language
+from ytdock.i18n import set_language, t
 from ytdock.screen import Screen
 
 URL = "https://youtu.be/BaW_jenozKc"
@@ -34,7 +34,7 @@ async def running(tmp_path, output=None):
         screen = Screen({}, tmp_path, 0)
         task = asyncio.create_task(screen.run())
         try:
-            await until(lambda: len(screen.pages) == 5 or task.done())
+            await until(lambda: len(screen.pages) == len(ui.MODES) - 1 or task.done())
             if task.done():
                 await task
             yield screen, pipe
@@ -70,15 +70,72 @@ async def navigate(screen, pipe, mode):
     while screen.app.layout.current_control is not screen.nav_control:
         pipe.send_text("\x1b[Z")
         await asyncio.sleep(0.03)
-    while screen.active != mode:
-        pipe.send_text("\x1b[C")
-        await asyncio.sleep(0.03)
+    row, column = divmod(ui.MODES.index(screen.active), ui.TAB_COLUMNS)
+    target_row, target_column = divmod(ui.MODES.index(mode), ui.TAB_COLUMNS)
+    if row > target_row:
+        pipe.send_text("\x1b[A")
+    if column != target_column:
+        key = "\x1b[C" if column < target_column else "\x1b[D"
+        pipe.send_text(key * abs(column - target_column))
+    if row < target_row:
+        pipe.send_text("\x1b[B")
+    await until(lambda: screen.active == mode)
     assert screen.app.layout.current_control is screen.nav_control
     pipe.send_text("\t")
     await until(lambda: screen.app.layout.current_control is not screen.nav_control)
 
 
-def test_one_application_six_tabs_cursor_and_language(tmp_path, monkeypatch):
+def test_hls_tab_keeps_paste_and_selects_resolution_and_filename(tmp_path, monkeypatch):
+    from ytdock.hls import parse_request
+
+    command = (
+        "curl 'https://example.test/master.m3u8?token=signed' "
+        + "\\"
+        + "\n  -H 'Referer: https://example.test/' -b 'session=secret'"
+    )
+    requests = []
+    choices = [
+        Choice(str(i), None, width, height, 30, False, None, False, False).to_dict()
+        for i, (width, height) in enumerate(((1920, 1080), (1280, 720)))
+    ]
+
+    async def execute(request, downloads, lock, cancel, update):
+        requests.append(request)
+        if request["operation"] == "inspect_hls":
+            return {
+                "title": "HLS",
+                "duration": None,
+                "choices": choices,
+                "variants": {"1": {"video_url": "https://example.test/720.m3u8"}},
+            }
+        return {"path": str(downloads / request["filename"])}
+
+    monkeypatch.setattr(ui, "execute", execute)
+
+    async def scenario():
+        async with running(tmp_path) as (screen, pipe):
+            await navigate(screen, pipe, "hls")
+            pipe.send_text("\x1b[200~" + command + "\x1b[201~")
+            await until(lambda: screen.app.current_buffer.text == command)
+            await navigate(screen, pipe, "download")
+            await navigate(screen, pipe, "hls")
+            await until(lambda: screen.app.current_buffer.text == command)
+            pipe.send_text("\r")
+            await until(lambda: screen.records and screen.records[0].status == "choosing")
+            pipe.send_text("\x1b[B\t" + "\x7f" * len("video.mp4") + "旅行 剪辑.mp4\t\r")
+            await until(lambda: screen.records[0].status == "succeeded")
+            assert requests[0]["hls"] == parse_request(command)
+            assert requests[1]["choice"] == choices[1]
+            assert requests[1]["variant"] == {"video_url": "https://example.test/720.m3u8"}
+            assert requests[1]["filename"] == "旅行 剪辑.mp4"
+            assert "100.0%" in screen.notification()
+            details = screen.records[0].details()
+            assert "secret" not in details and "signed" not in details
+
+    asyncio.run(scenario())
+
+
+def test_one_application_tabs_cursor_and_language(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ui, "ToolkitApplication", lambda **kwargs: pytest.fail("Nested Application")
     )
@@ -110,11 +167,39 @@ def test_one_application_six_tabs_cursor_and_language(tmp_path, monkeypatch):
             assert screen.active == "download"
             pipe.send_text("\x1b[Z")
             await until(lambda: screen.app.layout.current_control is screen.nav_control)
-            for mode in ("tasks", "preview", "subtitles", "aspect", "compress", "download"):
-                pipe.send_text("\x1b[D")
+            for key, mode in (
+                ("B", "subtitles"),
+                ("C", "preview"),
+                ("C", "tasks"),
+                ("A", "compress"),
+                ("C", "aspect"),
+                ("D", "compress"),
+                ("D", "hls"),
+                ("D", "download"),
+            ):
+                pipe.send_text(f"\x1b[{key}")
                 await until(lambda: screen.active == mode)
                 assert screen.app.layout.current_control is screen.nav_control
             assert screen.app.full_screen
+
+    asyncio.run(scenario())
+
+
+def test_navigation_stops_at_edges_and_empty_cells(tmp_path):
+    async def scenario():
+        async with running(tmp_path) as (screen, pipe):
+            for mode, keys in (
+                ("download", "AD"),
+                ("aspect", "AC"),
+                ("subtitles", "BD"),
+                ("preview", "B"),
+                ("tasks", "BC"),
+            ):
+                screen.activate(mode, navigation=True)
+                pipe.send_text("".join(f"\x1b[{key}" for key in keys))
+                await asyncio.sleep(0.05)
+                assert screen.active == mode
+                assert screen.app.layout.current_control is screen.nav_control
 
     asyncio.run(scenario())
 
@@ -449,12 +534,24 @@ def test_centered_header_resize_languages_and_monochrome(tmp_path):
                     rendered = rows(screen)
                     assert not rendered[0]
                     assert rendered[1].strip() == "█▄█ ▀█▀ █▀▄ █▀█ █▀▀ █▄▀"
-                    assert not rendered[4] and not rendered[6]
+                    assert not rendered[4] and not rendered[7]
                     for row in rendered[1:4] + [rendered[5]]:
                         centered(row)
-                    assert rendered[5].count("[") == rendered[5].count("]") == 1
-                    assert "/" not in rendered[5]
-                    assert "   " in rendered[5].strip()
+                    top, bottom = rendered[5:7]
+                    tabs = top + bottom
+                    assert tabs.count("[") == tabs.count("]") == 1
+                    assert f"[{t('mode.' + mode)}]" in tabs
+                    for row, modes in (
+                        (top, ("download", "hls", "compress", "aspect")),
+                        (bottom, ("subtitles", "preview", "tasks")),
+                    ):
+                        labels = [t("mode." + key) for key in modes]
+                        positions = [row.index(label) for label in labels]
+                        assert positions == sorted(positions)
+                    for first, second in zip(ui.MODES[:3], ui.MODES[4:]):
+                        assert get_cwidth(top[: top.index(t("mode." + first))]) == get_cwidth(
+                            bottom[: bottom.index(t("mode." + second))]
+                        )
                     assert "Ctrl+C" in "\n".join(rendered)
                     (tmp_path / f"{language}-{mode}.txt").write_text("\n".join(rendered))
             for width, height in ((52, 20), (65, 30), (100, 20), (80, 30)):
@@ -465,11 +562,28 @@ def test_centered_header_resize_languages_and_monochrome(tmp_path):
                 if width < 70 or height < 24:
                     assert rendered[0].strip() == "YTDock"
                     centered(rendered[0])
-                    centered(rendered[1])
                 else:
                     assert rendered[1].strip().startswith("█▄█")
                 assert "Ctrl+C" in "\n".join(rendered)
                 assert "Terminal too small" not in "\n".join(rendered)
+            set_language("en")
+            output.columns, output.rows = 52, 20
+            screen.activate("tasks", navigation=True)
+            for width, tab_rows in ((52, 3), (65, 2)):
+                output.columns = width
+                screen.app._on_resize()
+                await asyncio.sleep(0.08)
+                top, *tabs, bottom = [row.strip() for row in rows(screen)[1 : 3 + tab_rows]]
+                assert top.startswith("╭") and top.endswith("╮")
+                assert bottom.startswith("╰") and bottom.endswith("╯")
+                assert all(row.startswith("│") and row.endswith("│") for row in tabs)
+                assert "YT Download" in tabs[0] and "cURL/hls Download" in tabs[0]
+                assert "[Tasks]" in tabs[-1]
+            output.columns = 52
+            screen.app._on_resize()
+            screen.activate("download", navigation=True)
+            pipe.send_text("\x1b[B")
+            await until(lambda: screen.active == "aspect")
 
     asyncio.run(scenario())
 
@@ -512,7 +626,7 @@ def test_navigation_focus_cycle_download_render(tmp_path, monkeypatch, captions,
             )
             label = "Enter to Confirm" if locale == "en" else "回车确认"
             assert label in rendered and f"[{label}]" not in rendered
-            assert ("[Download]" if locale == "en" else "[下载]") in rendered
+            assert ("[YT Download]" if locale == "en" else "[YT 下载]") in rendered
             (tmp_path / f"focus-{locale}-{captions}.txt").write_text(rendered)
             pipe.send_text("\t")
             await until(lambda: screen.app.layout.current_control is screen.nav_control)
@@ -522,7 +636,7 @@ def test_navigation_focus_cycle_download_render(tmp_path, monkeypatch, captions,
                 for _, row in sorted(screen.app.renderer._last_screen.data_buffer.items())
             )
             assert "╭" in nav_render and "╰" in nav_render
-            assert "❯ [Download]" not in nav_render
+            assert f"❯ [{t('mode.download')}]" not in nav_render
             (tmp_path / f"navigation-{locale}-{captions}.txt").write_text(nav_render)
             pipe.send_text("\x0f\t\x1b")
             await asyncio.sleep(0.6)

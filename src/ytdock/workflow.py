@@ -2,6 +2,7 @@
 
 from .controller import Cancelled
 from .core import FormatExpired, UserError, youtube_url
+from .hls import parse_request
 from .i18n import t
 from .path_utils import local_path
 
@@ -27,7 +28,9 @@ async def run_mode(screen, mode):
         ):
             continue
         inputs = (
-            text.copy()
+            {"url": t("hls.request_hidden")}
+            if mode == "hls"
+            else text.copy()
             if isinstance(text, dict)
             else {"url" if mode == "download" else "video": text}
         )
@@ -40,7 +43,9 @@ async def run_mode(screen, mode):
             record.cleanup = None
             record.failure_stage = None
             record.stage = (
-                "stage.fetching_information" if mode == "download" else "stage.reading_information"
+                "stage.fetching_information"
+                if mode in ("download", "hls")
+                else "stage.reading_information"
             )
             return await ui.busy(screen.paths | request, screen.downloads, screen.lock)
 
@@ -71,6 +76,25 @@ async def run_mode(screen, mode):
                         record.notices.append(str(exc))
                         screen.notices[mode] = str(exc)
                         screen.app.invalidate()
+            elif mode == "hls":
+                source = parse_request(text)
+                info = await busy({"operation": "inspect_hls", "hls": source})
+                record.title, record.status = info["title"], "choosing"
+                settings = {}
+                selected = await ui.select(info, screen.downloads, settings, mode="hls")
+                result = (
+                    await busy(
+                        {
+                            "operation": "download_hls",
+                            "hls": source,
+                            "choice": selected.to_dict(),
+                            "variant": info["variants"][selected.video_id],
+                            "filename": settings["filename"],
+                        }
+                    )
+                    if selected
+                    else None
+                )
             elif mode == "preview":
                 info = await busy({"operation": "inspect_preview", "path": str(local_path(text))})
                 record.title, record.status = info["title"], "choosing"

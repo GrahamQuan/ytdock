@@ -94,6 +94,8 @@ def process(
     ffprobe: str,
     emit,
     pass_fds=(),
+    *,
+    report_remux_progress=False,
 ) -> dict:
     source = probe(video, ffprobe, pass_fds)
     stream = video_stream(source)
@@ -162,7 +164,9 @@ def process(
         if audio
         else "stage.packaging_mp4"
     )
-    emit({"stage": stage})
+    track_progress = transcode or report_remux_progress
+    progress = {"stage": stage, "total": duration}
+    emit(progress | {"done": 0} if report_remux_progress else {"stage": stage})
     with (output.parent / "ffmpeg-error.log").open("wb") as error:
         with subprocess.Popen(
             args,
@@ -174,15 +178,9 @@ def process(
             text=True,
         ) as process:
             for line in process.stdout:
-                if transcode and line.startswith("out_time_us="):
+                if track_progress and line.startswith("out_time_us="):
                     try:
-                        emit(
-                            {
-                                "stage": stage,
-                                "done": max(0, int(line.split("=", 1)[1])) / 1_000_000,
-                                "total": duration,
-                            }
-                        )
+                        emit(progress | {"done": max(0, int(line.split("=", 1)[1])) / 1_000_000})
                     except ValueError:
                         pass
             if process.wait():
@@ -192,7 +190,7 @@ def process(
                     if b"No space left" in message
                     else t("merging_or_transcoding_failed_no_output_was_published")
                 )
-    if transcode:
+    if track_progress:
         emit({"stage": stage, "finished": True})
     return dict(stream, _ytdock_duration=measured_duration)
 

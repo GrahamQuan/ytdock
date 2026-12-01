@@ -55,7 +55,7 @@ The interface defaults to English. To change it, press **Ctrl+O** on an input or
 
 | What you want to do | Controls |
 |---|---|
-| Switch between Download, Compress, Subtitles, and Tasks | Press Tab to focus the top navigation, then ← / → |
+| Switch pages | Press Tab to focus the top navigation, then use the arrow keys |
 | Enter page content or move between fields and panels | Tab / Shift+Tab |
 | Choose an option | ↑ / ↓ |
 | Submit input or confirm the current action | Enter |
@@ -68,7 +68,7 @@ Enlarge Terminal if a size warning appears; the interface needs at least **52 co
 
 ## Download a YouTube video
 
-1. On the Download page, paste **one video link** and press **Enter**.
+1. On the **YT Download** tab, paste **one video link** and press **Enter**.
 2. Review the video details and choose a resolution with **↑ / ↓**. Different frame rates at the same resolution appear separately.
 3. For subtitles, press **Tab** to focus the subtitle panel and select the option to include them. This panel only appears when suitable subtitles are available.
 4. Press **Tab** to focus the confirmation panel, then **Enter** to download. **Enter does not start a download from the resolution or subtitle panel.**

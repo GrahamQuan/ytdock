@@ -146,11 +146,11 @@ async def execute(request: dict, downloads: Path, lock: int, cancel: asyncio.Eve
         process = None
         return result
 
-    def save(kind, source, stem, extension=".mp4"):
+    def save(kind, source, stem, extension=".mp4", **options):
         if cancel.is_set():
             raise Cancelled(t("cancelled_temporary_files_have_been_cleaned_up"))
         try:
-            target = publish(task.path / source, downloads, stem, extension)
+            target = publish(task.path / source, downloads, stem, extension, **options)
         except (UserError, OSError) as exc:
             detail = (
                 t("not_enough_disk_space")
@@ -182,6 +182,9 @@ async def execute(request: dict, downloads: Path, lock: int, cancel: asyncio.Eve
             unchanged(request["source"]["captions"])
             target = save("subtitled", "subtitled.mp4", result["stem"])
             result["path"] = str(target)
+        if request["operation"] == "download_hls":
+            result["path"] = str(save("source", "verified.mp4", result["stem"], synced=True))
+            update({"stage": "stage.saving_downloads", "done": 1, "total": 1, "finished": True})
         if request["operation"] in ("download", "compress", "repair_aspect"):
             if request["operation"] in ("compress", "repair_aspect"):
                 from .compression import output_name, unchanged
