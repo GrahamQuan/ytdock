@@ -1,10 +1,12 @@
 import asyncio
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from ytdock.controller import Cancelled, execute, group_alive
+from ytdock import controller
+from ytdock.controller import Cancelled, StopUnconfirmed, execute, group_alive
 from ytdock.core import UserError
 from ytdock.storage import Task, instance_lock
 
@@ -126,6 +128,51 @@ def test_cleanup_failure_reports_residual_on_cancel(tmp_path, monkeypatch):
         asyncio.run(scenario(lock))
     assert list(download.glob(".ytdock-task-*"))
     monkeypatch.setattr(Task, "cleanup", original)
+
+
+def test_controller_reports_unconfirmed_exit_and_preserves_residual(tmp_path, monkeypatch):
+    fake_worker(tmp_path, monkeypatch)
+    original_stop = controller.stop_group
+    events = []
+
+    async def cannot_confirm(process):
+        # Reap the real test worker before simulating failed group verification.
+        await original_stop(process)
+        raise StopUnconfirmed("Group may still be running")
+
+    monkeypatch.setattr(controller, "stop_group", cannot_confirm)
+
+    async def scenario(lock):
+        with pytest.raises(UserError):
+            await execute(
+                {"operation": "download", "mode": "success"},
+                tmp_path,
+                lock,
+                asyncio.Event(),
+                events.append,
+            )
+
+    with instance_lock(tmp_path / "state") as lock:
+        asyncio.run(scenario(lock))
+    output = events[-1]["task_outcome"]
+    (residual,) = tmp_path.glob(".ytdock-task-*")
+    assert output["stop_unconfirmed"]
+    assert output["cleanup"] == {"ok": False, "residuals": [str(residual)]}
+    assert not output["saved"]
+
+
+def test_stop_group_bounds_wait_for_live_group(monkeypatch):
+    async def wait():
+        pytest.fail("A live group must be reported before waiting for the worker")
+
+    monkeypatch.setattr(controller, "group_alive", lambda pid: True)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: None)
+
+    async def scenario():
+        with pytest.raises(StopUnconfirmed):
+            await controller.stop_group(SimpleNamespace(pid=1, wait=wait), grace=0)
+
+    asyncio.run(scenario())
 
 
 def test_cancel_real_ffmpeg(tmp_path, monkeypatch):

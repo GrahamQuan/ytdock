@@ -594,7 +594,7 @@ async def select(info: dict, downloads, settings=None, *, mode="download") -> Ch
         settings["subtitles"] = False
     rename = None
     if mode == "hls":
-        rename = TextArea(text="video.mp4", height=1, multiline=False)
+        rename = TextArea(text=settings.get("filename", "video.mp4"), height=1, multiline=False)
         rename.buffer.cursor_position = len(rename.text)
 
     def selection_title():
@@ -889,7 +889,6 @@ async def busy(request, downloads, lock):
 
     def update(event):
         nonlocal decision, question, stage_started
-        from .screen import current_screen
 
         if "preview_confirmation" in event:
             decision = asyncio.get_running_loop().create_future()
@@ -899,8 +898,6 @@ async def busy(request, downloads, lock):
             app.invalidate()
             return decision
 
-        if screen := current_screen():
-            screen.record_event(event)
         if "task_outcome" in event:
             return
         if event.get("notice"):

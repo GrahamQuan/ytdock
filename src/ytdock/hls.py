@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import certifi
 
-from .core import Choice, UserError, safe_text
+from .core import Choice, FormatExpired, UserError, safe_text
 from .curl_request import parse_request as parse_request
 from .hls_playlist import Variant, read_playlist, source_for, variants_from_playlist
 from .i18n import t
@@ -261,13 +261,13 @@ def verify_selection(source, variant, selected, ffprobe, fds):
         if (video.get("width"), video.get("height")) == (selected.width, selected.height)
     ]
     if not candidates:
-        raise UserError(t("hls.selection_changed"))
+        raise FormatExpired(t("hls.selection_changed"))
     video = min(candidates, key=lambda stream: abs(rate(stream) - selected.fps))
     duration = video_duration(info, video)
     if variant.audio_url:
         audio = audio_stream(probe_rendition(source, variant.audio_url, ffprobe, fds))
         if not audio:
-            raise UserError(t("the_actual_audio_streams_differ_from_the_selection_no_output"))
+            raise FormatExpired(t("the_actual_audio_streams_differ_from_the_selection_no_output"))
     else:
         audio = audio_stream(info)
     choice = measured_choice(selected.video_id, variant, video, audio)
@@ -277,7 +277,7 @@ def verify_selection(source, variant, selected, ffprobe, fds):
     if choice.fps - selected.fps > tolerance or (
         not variant.has_video_metadata and abs(choice.fps - selected.fps) > tolerance
     ):
-        raise UserError(t("hls.selection_changed"))
+        raise FormatExpired(t("hls.selection_changed"))
     inputs = input_args(source_for(source, variant.video_url))
     if variant.audio_url:
         # Align the alternate audio to the selected video's HLS timestamps.

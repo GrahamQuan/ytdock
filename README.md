@@ -61,10 +61,12 @@ The interface defaults to English. To change it, press **Ctrl+O** on an input or
 | Submit input or confirm the current action | Enter |
 | Go back | Esc |
 | Change interface language | Ctrl+O |
-| Cancel a running task | Ctrl+C, then wait for cleanup |
-| Exit the app | Ctrl+C on an input or selection page |
+| Start another input in the current feature | Ctrl+N |
+| Open actions for a current or queued task | Select it in Tasks and press Space |
+| Delete a task record | Select Delete and press Enter, then press Y to confirm |
+| Exit the app | Ctrl+C from any page |
 
-Enlarge Terminal if a size warning appears; the interface needs at least **52 columns × 20 rows**. Pages and language cannot be changed during processing.
+Enlarge Terminal if a size warning appears. The interface needs at least **52 columns × 20 rows**.
 
 ## Download a YouTube video
 
@@ -133,17 +135,20 @@ Use a **UTF-8 SRT file** no larger than 20 MB. You can supply subtitles in diffe
 
 If checks report invalid timing, missing characters, or text overflow, fix the subtitles or fonts as prompted and retry. Subtitle endings that extend slightly beyond the video (up to 2 seconds) are shortened automatically with a notice.
 
-## Find results and cancel tasks
+## Manage the task queue
 
 All finished files go to your system **Downloads** folder. Completion messages show their actual paths. Existing files are never overwritten: matching names receive a numeric suffix, such as `movie_compressed (1).mp4`.
 
-Select Tasks in the top navigation to review records from **the current session**:
+You can check inputs and choose settings in any feature while an export runs. The last confirmation adds the download or export to the end of the shared queue, clears the submitted input, and shows a confirmation message. The queue runs one confirmed job at a time.
 
-- Use **↑ / ↓** to choose a record and **Enter** to see saved paths, failure details, or cancellation results.
-- Use **Page Up / Page Down** to scroll through details and **Esc** to return to the list.
-- Records are cleared when you exit. There is no task queue or resume feature.
+Open **Tasks** from the top navigation. Use **← / →** in the Tasks pane to switch between **Active and queued** and **Finished**.
 
-Press **Ctrl+C** during processing to cancel. Wait for temporary-file cleanup before continuing. Source files and already saved outputs are kept. After success, you can enter the next item; after failure or cancellation, your input remains available for retrying.
+- Use **↑ / ↓** to select a record and **Enter** to open its details. From there, press **Enter** again to configure a task awaiting selection, or **R** to retry a failed task.
+- Press **Space** from **Active and queued** or from a task's details to open its actions. Use **↑ / ↓** and **Enter** to move a queued task next, cancel the task, or delete its record. Completing an action or choosing **Cancel** at the bottom returns you to **Active and queued**.
+- Choose **Delete** and press **Enter**, then press **Y** to confirm or **N** to go back. On **Finished**, press **D** to open the delete action. An active task stops and completes cleanup before its record is removed. Published files are kept.
+- For a Mac Preview awaiting size confirmation, open its details and press **Y** to accept or **N** to decline. The preview holds the execution slot while it waits.
+
+**Ctrl+C** cancels active work, discards queued work, and waits for cleanup before exiting. This clears the session's task records and keeps source files and published outputs.
 
 ## Upgrade and uninstall
 

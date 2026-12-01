@@ -17,6 +17,10 @@ class Cancelled(UserError):
     pass
 
 
+class StopUnconfirmed(UserError):
+    pass
+
+
 def group_alive(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
@@ -48,7 +52,7 @@ async def stop_group(process, grace=2.0):
         except PermissionError:
             if not group_alive(process.pid):
                 break
-            raise UserError(
+            raise StopUnconfirmed(
                 t("unable_to_stop_task_subprocesses_the_temporary_directory_will_be")
             ) from None
         deadline = asyncio.get_running_loop().time() + delay
@@ -56,9 +60,16 @@ async def stop_group(process, grace=2.0):
             await asyncio.sleep(0.05)
         if not group_alive(process.pid):
             break
-    await process.wait()
     if group_alive(process.pid):
-        raise UserError(t("some_subprocesses_are_still_running_the_temporary_directory_was_kept"))
+        raise StopUnconfirmed(
+            t("some_subprocesses_are_still_running_the_temporary_directory_was_kept")
+        )
+    try:
+        await asyncio.wait_for(process.wait(), timeout=2.0)
+    except TimeoutError:
+        raise StopUnconfirmed(
+            t("some_subprocesses_are_still_running_the_temporary_directory_was_kept")
+        ) from None
 
 
 def worker_command() -> list[str]:
@@ -109,7 +120,13 @@ async def execute(request: dict, downloads: Path, lock: int, cancel: asyncio.Eve
                     raise Cancelled(t("cancelled_temporary_files_have_been_cleaned_up"))
                 ready, _ = await asyncio.wait({pending}, timeout=0.1)
                 if not ready:
-                    continue
+                    if process.returncode is None:
+                        continue
+                    await stop_group(process)
+                    try:
+                        await asyncio.wait_for(asyncio.shield(pending), timeout=1.0)
+                    except TimeoutError:
+                        raise UserError(t("worker_communication_failed")) from None
                 line = pending.result()
                 if not line:
                     break
@@ -135,13 +152,19 @@ async def execute(request: dict, downloads: Path, lock: int, cancel: asyncio.Eve
         finally:
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
-        await process.wait()
-        if failure:
-            raise failure
-        if process.returncode or result is None:
-            raise UserError(t("the_worker_exited_unexpectedly_no_output_was_published"))
+        deadline = asyncio.get_running_loop().time() + 2.0
+        while (
+            process.returncode is None
+            and not cancel.is_set()
+            and asyncio.get_running_loop().time() < deadline
+        ):
+            await asyncio.sleep(0.05)
         if cancel.is_set():
             raise Cancelled(t("cancelled_temporary_files_have_been_cleaned_up"))
+        if failure:
+            raise failure
+        if process.returncode != 0 or result is None:
+            raise UserError(t("the_worker_exited_unexpectedly_no_output_was_published"))
         await stop_group(process)
         process = None
         return result
@@ -218,7 +241,7 @@ async def execute(request: dict, downloads: Path, lock: int, cancel: asyncio.Eve
         if process:
             try:
                 await stop_group(process)
-            except UserError:
+            except (StopUnconfirmed, OSError, subprocess.SubprocessError):
                 cleanup_allowed = False
                 cleanup = {"ok": False, "residuals": [str(task.path)]}
                 os.close(task.lease)
@@ -231,9 +254,14 @@ async def execute(request: dict, downloads: Path, lock: int, cancel: asyncio.Eve
             try:
                 task.cleanup()
                 cleanup = {"ok": True, "residuals": []}
-            except UserError as exc:
+            except (UserError, OSError) as exc:
                 cleanup = {"ok": False, "residuals": [str(task.path)]}
-                error = Cancelled(t("cancelled_but", p0=exc)) if cancel.is_set() else exc
+                detail = str(exc) if isinstance(exc, UserError) else t("task.cleanup_failed")
+                error = (
+                    Cancelled(t("cancelled_but", p0=detail))
+                    if cancel.is_set()
+                    else UserError(detail)
+                )
     update(
         {
             "task_outcome": {
@@ -246,6 +274,7 @@ async def execute(request: dict, downloads: Path, lock: int, cancel: asyncio.Eve
                 "cleanup": cleanup,
                 "failure_stage": failure_stage if error else None,
             }
+            | ({"stop_unconfirmed": True} if not cleanup_allowed else {})
         }
     )
     if error:
