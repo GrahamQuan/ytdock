@@ -55,7 +55,7 @@ The interface defaults to English. To change it, press **Ctrl+O** on an input or
 
 | What you want to do | Controls |
 |---|---|
-| Switch between Download, Compress, Subtitles, and Tasks | Press Tab to focus the top navigation, then ← / → |
+| Switch pages | Press Tab to focus the top navigation, then use the arrow keys |
 | Enter page content or move between fields and panels | Tab / Shift+Tab |
 | Choose an option | ↑ / ↓ |
 | Submit input or confirm the current action | Enter |

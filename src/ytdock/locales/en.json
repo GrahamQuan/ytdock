@@ -325,7 +325,7 @@
   "local_subtitles.continue": "Confirm and continue",
   "local_subtitles.cancel": "Cancel and go back",
   "download.confirm": "Enter to Confirm",
-  "focus.navigation_hint": "←→ Switch page · Tab Enter content\nCtrl+O Language · Ctrl+C Exit",
+  "focus.navigation_hint": "↑↓←→ Switch page · Tab Enter content\nCtrl+O Language · Ctrl+C Exit",
   "focus.options_hint": "Tab / Shift+Tab Focus · ↑↓ Select\nEsc Back · Ctrl+O Language · Ctrl+C Exit",
   "focus.confirm_hint": "Enter Confirm download · Tab / Shift+Tab Focus\nEsc Back · Ctrl+O Language · Ctrl+C Exit",
   "focus.input_hint": "Enter Continue · Tab / Shift+Tab Focus",

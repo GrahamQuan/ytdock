@@ -10,7 +10,7 @@ from prompt_toolkit.output import DummyOutput
 from ytdock import ui
 from ytdock.controller import Cancelled
 from ytdock.core import Choice, FormatExpired, UserError
-from ytdock.i18n import set_language
+from ytdock.i18n import set_language, t
 from ytdock.screen import Screen
 
 URL = "https://youtu.be/BaW_jenozKc"
@@ -70,9 +70,16 @@ async def navigate(screen, pipe, mode):
     while screen.app.layout.current_control is not screen.nav_control:
         pipe.send_text("\x1b[Z")
         await asyncio.sleep(0.03)
-    while screen.active != mode:
-        pipe.send_text("\x1b[C")
-        await asyncio.sleep(0.03)
+    row, column = divmod(ui.MODES.index(screen.active), ui.TAB_COLUMNS)
+    target_row, target_column = divmod(ui.MODES.index(mode), ui.TAB_COLUMNS)
+    if row > target_row:
+        pipe.send_text("\x1b[A")
+    if column != target_column:
+        key = "\x1b[C" if column < target_column else "\x1b[D"
+        pipe.send_text(key * abs(column - target_column))
+    if row < target_row:
+        pipe.send_text("\x1b[B")
+    await until(lambda: screen.active == mode)
     assert screen.app.layout.current_control is screen.nav_control
     pipe.send_text("\t")
     await until(lambda: screen.app.layout.current_control is not screen.nav_control)
@@ -110,11 +117,38 @@ def test_one_application_six_tabs_cursor_and_language(tmp_path, monkeypatch):
             assert screen.active == "download"
             pipe.send_text("\x1b[Z")
             await until(lambda: screen.app.layout.current_control is screen.nav_control)
-            for mode in ("tasks", "preview", "subtitles", "aspect", "compress", "download"):
-                pipe.send_text("\x1b[D")
+            for key, mode in (
+                ("B", "preview"),
+                ("C", "tasks"),
+                ("A", "compress"),
+                ("C", "aspect"),
+                ("C", "subtitles"),
+                ("D", "aspect"),
+                ("D", "compress"),
+                ("D", "download"),
+            ):
+                pipe.send_text(f"\x1b[{key}")
                 await until(lambda: screen.active == mode)
                 assert screen.app.layout.current_control is screen.nav_control
             assert screen.app.full_screen
+
+    asyncio.run(scenario())
+
+
+def test_navigation_stops_at_edges_and_empty_cells(tmp_path):
+    async def scenario():
+        async with running(tmp_path) as (screen, pipe):
+            for mode, keys in (
+                ("download", "AD"),
+                ("subtitles", "BC"),
+                ("preview", "BD"),
+                ("tasks", "BC"),
+            ):
+                screen.activate(mode, navigation=True)
+                pipe.send_text("".join(f"\x1b[{key}" for key in keys))
+                await asyncio.sleep(0.05)
+                assert screen.active == mode
+                assert screen.app.layout.current_control is screen.nav_control
 
     asyncio.run(scenario())
 
@@ -449,12 +483,24 @@ def test_centered_header_resize_languages_and_monochrome(tmp_path):
                     rendered = rows(screen)
                     assert not rendered[0]
                     assert rendered[1].strip() == "█▄█ ▀█▀ █▀▄ █▀█ █▀▀ █▄▀"
-                    assert not rendered[4] and not rendered[6]
+                    assert not rendered[4] and not rendered[7]
                     for row in rendered[1:4] + [rendered[5]]:
                         centered(row)
-                    assert rendered[5].count("[") == rendered[5].count("]") == 1
-                    assert "/" not in rendered[5]
-                    assert "   " in rendered[5].strip()
+                    top, bottom = rendered[5:7]
+                    tabs = top + bottom
+                    assert tabs.count("[") == tabs.count("]") == 1
+                    assert f"[{t('mode.' + mode)}]" in tabs
+                    for row, modes in (
+                        (top, ("download", "compress", "aspect", "subtitles")),
+                        (bottom, ("preview", "tasks")),
+                    ):
+                        labels = [t("mode." + key) for key in modes]
+                        positions = [row.index(label) for label in labels]
+                        assert positions == sorted(positions)
+                    for first, second in (("download", "preview"), ("compress", "tasks")):
+                        assert get_cwidth(top[: top.index(t("mode." + first))]) == get_cwidth(
+                            bottom[: bottom.index(t("mode." + second))]
+                        )
                     assert "Ctrl+C" in "\n".join(rendered)
                     (tmp_path / f"{language}-{mode}.txt").write_text("\n".join(rendered))
             for width, height in ((52, 20), (65, 30), (100, 20), (80, 30)):
@@ -465,11 +511,24 @@ def test_centered_header_resize_languages_and_monochrome(tmp_path):
                 if width < 70 or height < 24:
                     assert rendered[0].strip() == "YTDock"
                     centered(rendered[0])
-                    centered(rendered[1])
                 else:
                     assert rendered[1].strip().startswith("█▄█")
                 assert "Ctrl+C" in "\n".join(rendered)
                 assert "Terminal too small" not in "\n".join(rendered)
+            set_language("en")
+            output.columns, output.rows = 52, 20
+            screen.activate("tasks", navigation=True)
+            for width, gap in ((52, "  "), (55, "   ")):
+                output.columns = width
+                screen.app._on_resize()
+                await asyncio.sleep(0.08)
+                top, top_tabs, bottom_tabs, bottom = rows(screen)[1:5]
+                assert top.startswith("╭") and top.endswith("╮")
+                assert bottom.startswith("╰") and bottom.endswith("╯")
+                assert top_tabs.startswith("│") and top_tabs.endswith("│")
+                assert bottom_tabs.startswith("│") and bottom_tabs.endswith("│")
+                assert f"Ratio repair{gap}Subtitles" in top_tabs
+                assert "[Tasks]" in bottom_tabs
 
     asyncio.run(scenario())
 

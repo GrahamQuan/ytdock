@@ -325,7 +325,7 @@
   "local_subtitles.continue": "确认继续",
   "local_subtitles.cancel": "取消返回",
   "download.confirm": "回车确认",
-  "focus.navigation_hint": "←→ 切换页面 · Tab 进入内容\nCtrl+O 语言 · Ctrl+C 退出",
+  "focus.navigation_hint": "↑↓←→ 切换页面 · Tab 进入内容\nCtrl+O 语言 · Ctrl+C 退出",
   "focus.options_hint": "Tab / Shift+Tab 切换区域 · ↑↓ 选择\nEsc 返回 · Ctrl+O 语言 · Ctrl+C 退出",
   "focus.confirm_hint": "Enter 确认下载 · Tab / Shift+Tab 切换区域\nEsc 返回 · Ctrl+O 语言 · Ctrl+C 退出",
   "focus.input_hint": "Enter 继续 · Tab / Shift+Tab 切换区域",

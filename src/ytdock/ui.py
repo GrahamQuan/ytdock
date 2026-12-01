@@ -46,7 +46,8 @@ def navigation_label(mode):
     from .screen import current_screen
 
     return ConditionalContainer(
-        Label(lambda: navigation(mode)), filter=Condition(lambda: current_screen() is None)
+        Label(lambda: navigation(mode, columns=len(MODES))),
+        filter=Condition(lambda: current_screen() is None),
     )
 
 
@@ -197,20 +198,37 @@ def language_bindings(bindings):
 
 
 MODES = ("download", "compress", "aspect", "subtitles", "preview", "tasks")
+TAB_COLUMNS = 4
 
 
-def navigation(mode):
-    fragments = []
-    for index, key in enumerate(MODES):
+def navigation(mode, *, focused=False, columns=TAB_COLUMNS, available_width=None):
+    labels = [t("mode." + key) for key in MODES]
+    widths = [max(map(get_cwidth, labels[column::columns])) + 2 for column in range(columns)]
+    # Leave four cells for the focus border and its inner padding.
+    if available_width is not None and sum(widths) + (columns - 1) + 4 <= available_width:
+        widths[:-1] = [width + 1 for width in widths[:-1]]
+    border = "class:navigation.border"
+    rule = "─" * (sum(widths) + 2)
+    fragments = [(border, f"╭{rule}╮\n")] if focused else []
+    for index in range(0, len(labels), columns):
         if index:
-            fragments.append(("", "   "))
-        label = t("mode." + key)
-        fragments.append(
-            (
-                "class:navigation.active" if mode == key else "class:hint",
-                f"[{label}]" if mode == key else label,
+            fragments.append(("", "\n"))
+        if focused:
+            fragments.append((border, "│ "))
+        row = labels[index : index + columns]
+        for column, label in enumerate(row):
+            active = mode == MODES[index + column]
+            fragments.append(
+                ("class:navigation.active", f"[{label}]")
+                if active
+                else ("class:hint", f" {label} ")
             )
-        )
+            fragments.append(("", " " * (widths[column] - get_cwidth(label) - 2)))
+        fragments.append(("", " " * sum(widths[len(row) :])))
+        if focused:
+            fragments.append((border, " │"))
+    if focused:
+        fragments.append((border, f"\n╰{rule}╯"))
     return fragments
 
 

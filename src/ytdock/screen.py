@@ -200,22 +200,32 @@ class Screen:
         def previous_focus(event):
             move_focus(event, -1)
 
-        def switch(direction):
-            from .ui import MODES
+        def switch(row_offset, column_offset):
+            from .ui import MODES, TAB_COLUMNS
 
-            self.activate(
-                MODES[(MODES.index(self.active) + direction) % len(MODES)], navigation=True
-            )
-
-        @self.keys.add("right", eager=True, filter=on_nav)
-        def next_page(event):
-            switch(1)
+            row, column = divmod(MODES.index(self.active), TAB_COLUMNS)
+            column += column_offset
+            target = (row + row_offset) * TAB_COLUMNS + column
+            if 0 <= column < TAB_COLUMNS and 0 <= target < len(MODES):
+                self.activate(MODES[target], navigation=True)
 
         @self.keys.add("left", eager=True, filter=on_nav)
-        def previous_page(event):
-            switch(-1)
+        def left(event):
+            switch(0, -1)
 
-        for key in ("up", "down", "enter", "escape"):
+        @self.keys.add("right", eager=True, filter=on_nav)
+        def right(event):
+            switch(0, 1)
+
+        @self.keys.add("up", eager=True, filter=on_nav)
+        def up(event):
+            switch(-1, 0)
+
+        @self.keys.add("down", eager=True, filter=on_nav)
+        def down(event):
+            switch(1, 0)
+
+        for key in ("enter", "escape"):
             self.keys.add(key, eager=True, filter=on_nav)(lambda event: None)
 
         @self.keys.add("c-o", eager=True, filter=Condition(lambda: not self.processing))
@@ -338,16 +348,8 @@ class Screen:
                 if roomy
                 else "YTDock\n"
             )
-            tabs = navigation(self.active)
             focused = self.app.layout.current_control is self.nav_control and not self.modal
-            if focused:
-                width = get_cwidth(fragment_list_to_text(tabs)) + 2
-                border = "class:navigation.border"
-                tabs = (
-                    [(border, "╭" + "─" * width + "╮\n│ ")]
-                    + tabs
-                    + [(border, " │\n╰" + "─" * width + "╯")]
-                )
+            tabs = navigation(self.active, focused=focused, available_width=size.columns)
             return [("class:title", title)] + tabs + ([("", "\n")] if roomy else [])
 
         self.nav_control.text = header
