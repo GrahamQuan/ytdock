@@ -166,7 +166,15 @@ Upgrade to the latest stable release:
 ~/.local/bin/ytdock --upgrade
 ```
 
-Keep Terminal open until the upgrade completion message appears, then launch again. If an older version does not support `--upgrade`, rerun the installation command above, or download a new release and double-click `Install.command`.
+Keep Terminal open until the upgrade completion message appears, then launch again.
+
+If YTDock 0.9.0 reports `Cannot download the release. Check your network and try again.`, or your version lacks `--upgrade`, use the installer once to upgrade in place. It downloads through macOS `curl`, independent of the old updater's certificate settings.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/GrahamQuan/ytdock/main/install.sh | bash
+```
+
+You can also download the latest ZIP from GitHub, extract it, and double-click `Install.command`. [GitHub Releases](https://github.com/GrahamQuan/ytdock/releases/latest)
 
 Uninstall:
 

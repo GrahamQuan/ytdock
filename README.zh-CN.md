@@ -161,7 +161,15 @@ brew install ffmpeg
 ~/.local/bin/ytdock --lang zh-CN --upgrade
 ```
 
-升级时请保持终端打开，等出现完成提示后再启动。若旧版本不支持 `--upgrade`，重新运行本文开头的安装命令，或下载新版安装包并双击 `Install.command`。
+升级时请保持终端打开，等出现完成提示后再启动。
+
+如果 YTDock 0.9.0 提示「Cannot download the release. Check your network and try again.」，或旧版不支持 `--upgrade`，可以用安装脚本原地升级一次。脚本通过 macOS 自带的 `curl` 下载，绕过旧版升级器的证书配置。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/GrahamQuan/ytdock/main/install.sh | bash
+```
+
+也可以下载最新版 ZIP，完整解压后双击 `Install.command`。 [GitHub Releases](https://github.com/GrahamQuan/ytdock/releases/latest)
 
 卸载：
 
