@@ -201,12 +201,13 @@ class Screen:
             move_focus(event, -1)
 
         def switch(row_offset, column_offset):
-            from .ui import MODES, TAB_COLUMNS
+            from .ui import MODES, navigation_columns
 
-            row, column = divmod(MODES.index(self.active), TAB_COLUMNS)
+            columns = navigation_columns(self.app.output.get_size().columns)
+            row, column = divmod(MODES.index(self.active), columns)
             column += column_offset
-            target = (row + row_offset) * TAB_COLUMNS + column
-            if 0 <= column < TAB_COLUMNS and 0 <= target < len(MODES):
+            target = (row + row_offset) * columns + column
+            if 0 <= column < columns and 0 <= target < len(MODES):
                 self.activate(MODES[target], navigation=True)
 
         @self.keys.add("left", eager=True, filter=on_nav)
@@ -251,7 +252,9 @@ class Screen:
     def begin(self, mode, inputs):
         record = Record(mode, inputs)
         record.stage = (
-            "stage.fetching_information" if mode == "download" else "stage.reading_information"
+            "stage.fetching_information"
+            if mode in ("download", "hls")
+            else "stage.reading_information"
         )
         record.title = next(iter(inputs.values()), "")
         self.records.insert(0, record)
@@ -580,11 +583,10 @@ class Screen:
                 self.app.terminate(exception=exc)
 
         def start_features():
+            from .ui import MODES
+
             self.tasks.extend(
-                [
-                    asyncio.create_task(feature(mode))
-                    for mode in ("download", "compress", "aspect", "subtitles", "preview")
-                ]
+                asyncio.create_task(feature(mode)) for mode in MODES if mode != "tasks"
             )
 
         async def initialize():

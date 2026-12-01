@@ -51,6 +51,24 @@ def test_progress(done, total, finished, expected):
     assert percent(done, total, finished) == expected
 
 
+@pytest.mark.parametrize(
+    "done,finished,expected",
+    [(0, False, "00.0%"), (5.2, False, "05.2%"), (100, False, "99.9%"), (100, True, "100.0%")],
+)
+def test_hls_progress_display(done, finished, expected):
+    event = {"stage": "stage.downloading_video", "done": done, "total": 100, "finished": finished}
+    assert status_text(event, 0, padded=True) == "下载视频 · " + expected
+
+
+def test_hls_inspect_progress_display():
+    assert status_text({"stage": "stage.hls_read_playlist"}, 0, elapsed=2.3) == (
+        "读取播放列表 · 已等待 2.3 秒"
+    )
+    assert status_text({"stage": "stage.hls_probe_variants", "done": 1, "total": 2}, 0) == (
+        "探测分辨率 · 1/2 档 · 50.0%"
+    )
+
+
 def test_unknown_total_and_estimate():
     assert "%" not in status_text(
         {"stage": "stage.downloading_video", "done": 5, "download": True}, 0

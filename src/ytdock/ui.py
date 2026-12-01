@@ -18,7 +18,7 @@ from prompt_toolkit.widgets import Label as BaseLabel
 from prompt_toolkit.widgets import TextArea
 
 from .controller import execute
-from .core import Choice, clock, default_choice, percent, safe_text, size
+from .core import Choice, UserError, clock, default_choice, percent, safe_text, size
 from .i18n import LANGUAGES, get_language, language_name, set_language, t
 
 
@@ -197,24 +197,42 @@ def language_bindings(bindings):
         app.invalidate()
 
 
-MODES = ("download", "compress", "aspect", "subtitles", "preview", "tasks")
+MODES = ("download", "hls", "compress", "aspect", "subtitles", "preview", "tasks")
 TAB_COLUMNS = 4
 
 
-def navigation(mode, *, focused=False, columns=TAB_COLUMNS, available_width=None):
+def tab_widths(columns):
+    widths = [get_cwidth(t("mode." + key)) for key in MODES]
+    return [max(widths[column::columns]) + 2 for column in range(columns)]
+
+
+def navigation_columns(available_width):
+    if available_width is not None and sum(tab_widths(TAB_COLUMNS)) + 2 > available_width:
+        return TAB_COLUMNS - 1
+    return TAB_COLUMNS
+
+
+def navigation(mode, *, focused=False, columns=None, available_width=None):
+    if columns is None:
+        columns = navigation_columns(available_width)
     labels = [t("mode." + key) for key in MODES]
-    widths = [max(map(get_cwidth, labels[column::columns])) + 2 for column in range(columns)]
-    # Leave four cells for the focus border and its inner padding.
-    if available_width is not None and sum(widths) + (columns - 1) + 4 <= available_width:
+    widths = tab_widths(columns)
+    # Drop the inner padding before the focus border would be clipped.
+    padding = "" if available_width is not None and sum(widths) + 4 > available_width else " "
+    border_width = 2 + 2 * len(padding)
+    if (
+        available_width is not None
+        and sum(widths) + (columns - 1) + border_width <= available_width
+    ):
         widths[:-1] = [width + 1 for width in widths[:-1]]
     border = "class:navigation.border"
-    rule = "─" * (sum(widths) + 2)
+    rule = "─" * (sum(widths) + 2 * len(padding))
     fragments = [(border, f"╭{rule}╮\n")] if focused else []
     for index in range(0, len(labels), columns):
         if index:
             fragments.append(("", "\n"))
         if focused:
-            fragments.append((border, "│ "))
+            fragments.append((border, "│" + padding))
         row = labels[index : index + columns]
         for column, label in enumerate(row):
             active = mode == MODES[index + column]
@@ -226,7 +244,7 @@ def navigation(mode, *, focused=False, columns=TAB_COLUMNS, available_width=None
             fragments.append(("", " " * (widths[column] - get_cwidth(label) - 2)))
         fragments.append(("", " " * sum(widths[len(row) :])))
         if focused:
-            fragments.append((border, " │"))
+            fragments.append((border, padding + "│"))
     if focused:
         fragments.append((border, f"\n╰{rule}╯"))
     return fragments
@@ -401,12 +419,20 @@ async def read_input(mode="download", text="") -> tuple[str, str]:
         return await read_subtitle_input(text)
     bindings = KeyBindings()
     language_bindings(bindings)
-    field = TextArea(text=text, height=1, multiline=False, prompt="❯ ", wrap_lines=False)
+    field = TextArea(text=text, height=1, multiline=mode == "hls", prompt="❯ ", wrap_lines=False)
     field.buffer.cursor_position = len(text)
     field.buffer.accept_handler = lambda buffer: (
         (app.exit(result=("submit", buffer.text)) if buffer.text.strip() else None) or True
     )
     exit_bindings(bindings, lambda event: event.app.exit(exception=KeyboardInterrupt()))
+
+    if mode == "hls":
+        field.window.height = lambda: min(5, field.document.line_count)
+
+        @bindings.add("enter")
+        def submit(event):
+            if event.app.layout.has_focus(field) and field.text.strip():
+                event.app.exit(result=("submit", field.text))
 
     if mode == "compress":
 
@@ -422,7 +448,10 @@ async def read_input(mode="download", text="") -> tuple[str, str]:
                     Frame(
                         field,
                         title=lambda: t(
-                            "youtube_url" if mode == "download" else "local_video_file_path"
+                            {
+                                "download": "youtube_url",
+                                "hls": "hls.input",
+                            }.get(mode, "local_video_file_path")
                         ),
                     ),
                     shortcuts(
@@ -554,7 +583,7 @@ async def select_compression(info, downloads):
     return await app.run_async()
 
 
-async def select(info: dict, downloads, settings=None) -> Choice | None:
+async def select(info: dict, downloads, settings=None, *, mode="download") -> Choice | None:
     options = [Choice(**c) for c in info["choices"]]
     index = default_choice(options)
     recommended = index
@@ -563,12 +592,22 @@ async def select(info: dict, downloads, settings=None) -> Choice | None:
         index = next((i for i, c in enumerate(options) if c.key == settings["resolution"]), index)
     if not info.get("caption") or info.get("subtitle_error"):
         settings["subtitles"] = False
+    rename = None
+    if mode == "hls":
+        rename = TextArea(text="video.mp4", height=1, multiline=False)
+        rename.buffer.cursor_position = len(rename.text)
+
+    def selection_title():
+        if info["duration"] is not None:
+            return f"{info['title']} · {clock(info['duration'])}"
+        return f"{info['title']} · {t('hls.variants_found', count=len(options))}"
 
     def active():
         current = get_app().layout.current_control
         return next((name for name, control in controls.items() if control is current), None)
 
     message = ""
+    filename_error = ""
     bindings = KeyBindings()
     language_bindings(bindings)
 
@@ -597,7 +636,18 @@ async def select(info: dict, downloads, settings=None) -> Choice | None:
 
     @bindings.add("enter")
     def enter(event):
+        nonlocal filename_error
         if active() == "confirm":
+            if rename is not None:
+                from .hls import output_stem
+
+                try:
+                    output_stem(rename.text)
+                except UserError as exc:
+                    filename_error = str(exc)
+                    event.app.layout.focus(rename)
+                    return
+                settings["filename"] = rename.text
             settings["resolution"] = options[index].key
             event.app.exit(result=options[index])
 
@@ -665,12 +715,30 @@ async def select(info: dict, downloads, settings=None) -> Choice | None:
         lambda: t("download.confirm"), focusable=True, show_cursor=False
     )
     controls = {"resolution": control, "subtitles": subtitle_control, "confirm": confirm_control}
+    filename_fields = []
+    if rename is not None:
+        controls["filename"] = rename.control
+        filename_fields.append(
+            panel(
+                HSplit(
+                    [
+                        rename,
+                        ConditionalContainer(
+                            Label(lambda: filename_error),
+                            filter=Condition(lambda: bool(filename_error)),
+                        ),
+                    ]
+                ),
+                title=lambda: t("hls.filename"),
+                style=lambda: frame_style("filename"),
+            )
+        )
     app = Application(
         layout=Layout(
             HSplit(
                 [
-                    navigation_label("download"),
-                    Label(f"{info['title']} · {clock(info['duration'])}", style="class:title"),
+                    navigation_label(mode),
+                    Label(selection_title, style="class:title"),
                     panel(
                         HSplit(
                             [
@@ -701,6 +769,7 @@ async def select(info: dict, downloads, settings=None) -> Choice | None:
                         ),
                         filter=Condition(lambda: bool(info.get("caption"))),
                     ),
+                    *filename_fields,
                     HSplit(
                         [
                             Label(
@@ -742,11 +811,17 @@ async def select(info: dict, downloads, settings=None) -> Choice | None:
     return await app.run_async()
 
 
-def status_text(event: dict, tick: int) -> str:
+def status_text(event: dict, tick: int, *, padded=False, elapsed=0.0) -> str:
     stage = event.get("stage", "stage.fetching_information")
     total = event.get("total")
     done = event.get("done", 0) or 0
-    pct = percent(done, total, event.get("finished", False))
+    if stage in ("stage.hls_read_playlist", "stage.hls_verify_selection"):
+        return f"{t(stage)} · {t('hls.elapsed', seconds=f'{elapsed:.1f}')}"
+    if stage == "stage.hls_probe_variants" and total:
+        pct = percent(done, total, event.get("finished", False), padded=True)
+        count = t("hls.probe_count", done=done, total=total)
+        return f"{t(stage)} · {count} · {pct}"
+    pct = percent(done, total, event.get("finished", False), padded=padded)
     pieces = [t(stage), pct or "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[tick % 10]]
     if event.get("download"):
         data = size(done)
@@ -764,6 +839,8 @@ def status_text(event: dict, tick: int) -> str:
 
 async def busy(request, downloads, lock):
     cancel = asyncio.Event()
+    operation = request.get("operation")
+    stage_started = time.monotonic()
     state = {
         "stage": "stage.reading_information"
         if request.get("operation")
@@ -776,7 +853,10 @@ async def busy(request, downloads, lock):
             "inspect_preview",
             "mac_preview",
         )
-        else "stage.fetching_information"
+        else {
+            "inspect_hls": "stage.hls_read_playlist",
+            "download_hls": "stage.hls_verify_selection",
+        }.get(operation, "stage.fetching_information")
     }
     bindings = KeyBindings()
     saved = {}
@@ -808,7 +888,7 @@ async def busy(request, downloads, lock):
     exit_bindings(bindings, cancel_task)
 
     def update(event):
-        nonlocal decision, question
+        nonlocal decision, question, stage_started
         from .screen import current_screen
 
         if "preview_confirmation" in event:
@@ -832,8 +912,17 @@ async def busy(request, downloads, lock):
             app.invalidate()
             return
         if not cancel.is_set():
+            if state.get("stage") != event.get("stage"):
+                stage_started = time.monotonic()
             state.clear()
             state.update(event)
+            app.invalidate()
+
+    def current_status():
+        now = time.monotonic()
+        return status_text(
+            state, int(now * 10), padded=operation == "download_hls", elapsed=now - stage_started
+        )
 
     app = Application(
         layout=Layout(
@@ -849,6 +938,8 @@ async def busy(request, downloads, lock):
                         if request.get("operation") in ("inspect_subtitles", "local_subtitles")
                         else "compress"
                         if request.get("operation") in ("inspect_local", "compress")
+                        else "hls"
+                        if request.get("operation") in ("inspect_hls", "download_hls")
                         else "download"
                     ),
                     ConditionalContainer(
@@ -863,13 +954,7 @@ async def busy(request, downloads, lock):
                     ConditionalContainer(
                         Label(lambda: "\n".join(notices)), filter=Condition(lambda: bool(notices))
                     ),
-                    Label(
-                        lambda: (
-                            question
-                            if choosing()
-                            else status_text(state, int(time.monotonic() * 10))
-                        )
-                    ),
+                    Label(lambda: question if choosing() else current_status()),
                     Label(t("ctrl_c_cancel_and_clean_up"), style="class:hint"),
                 ]
             )

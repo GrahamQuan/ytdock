@@ -112,6 +112,11 @@ def download_stream(info: dict, fmt: dict, path: Path, stage: str, quickjs: str)
 
 
 def work(request: dict):
+    if request["operation"] in ("inspect_hls", "download_hls"):
+        from . import hls
+
+        emit({"result": hls.work(request, emit)})
+        return
     if request["operation"] in ("inspect_preview", "mac_preview"):
         from .preview import convert, read_source
 
@@ -328,6 +333,8 @@ def main():
         error = (
             exc
             if isinstance(exc, UserError)
+            else UserError(t("hls.request_failed"))
+            if request.get("operation") in ("inspect_hls", "download_hls")
             else (
                 UserError(
                     t("not_enough_disk_space")

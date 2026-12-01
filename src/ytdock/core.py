@@ -60,14 +60,15 @@ def number(value, default=0.0):
         return default
 
 
-def percent(done: float, total: float | None, finished=False) -> str | None:
+def percent(done: float, total: float | None, finished=False, *, padded=False) -> str | None:
     if finished:
-        return "100%"
+        return "100.0%" if padded else "100%"
     if not total or total <= 0:
         return None
-    if done == 0:
+    if done == 0 and not padded:
         return "0%"
-    return f"{min(99.9, max(0, done / total * 100)):.1f}%"
+    value = min(99.9, max(0, done / total * 100))
+    return f"{value:04.1f}%" if padded else f"{value:.1f}%"
 
 
 def size(value: float | None) -> str:
