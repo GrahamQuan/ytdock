@@ -12,7 +12,7 @@ from .core import UserError
 from .i18n import t
 
 
-def run(args: list[str], pass_fds=(), *, cwd=None) -> bytes:
+def run(args: list[str], pass_fds=(), *, cwd=None, diagnose=None) -> bytes:
     try:
         result = subprocess.run(
             args,
@@ -26,6 +26,8 @@ def run(args: list[str], pass_fds=(), *, cwd=None) -> bytes:
     except OSError:
         raise UserError(t("unable_to_start_ffmpeg_ffprobe_check_the_dependencies")) from None
     if result.returncode:
+        if diagnose:
+            raise diagnose(result.stderr[-8192:], result.returncode)
         if b"No space left" in result.stderr:
             raise UserError(t("not_enough_disk_space"))
         raise UserError(t("media_processing_or_output_verification_failed_no_output_was_published"))
@@ -96,6 +98,7 @@ def process(
     pass_fds=(),
     *,
     report_remux_progress=False,
+    diagnose=None,
 ) -> dict:
     source = probe(video, ffprobe, pass_fds)
     stream = video_stream(source)
@@ -183,8 +186,10 @@ def process(
                         emit(progress | {"done": max(0, int(line.split("=", 1)[1])) / 1_000_000})
                     except ValueError:
                         pass
-            if process.wait():
+            if code := process.wait():
                 message = (output.parent / "ffmpeg-error.log").read_bytes()[-8192:]
+                if diagnose:
+                    raise diagnose(message, code)
                 raise UserError(
                     t("not_enough_disk_space")
                     if b"No space left" in message
@@ -241,6 +246,7 @@ def verify(
     video_codec="h264",
     video_tag=None,
     subtitle_duration=False,
+    diagnose=None,
 ):
     if not output.is_file() or output.stat().st_size == 0:
         raise UserError(t("the_output_file_is_missing_or_empty"))
@@ -307,6 +313,7 @@ def verify(
             "-",
         ],
         pass_fds,
+        **({"diagnose": diagnose} if diagnose else {}),
     )
     with output.open("rb") as file:
         os.fsync(file.fileno())

@@ -85,8 +85,10 @@ async def navigate(screen, pipe, mode):
     await until(lambda: screen.app.layout.current_control is not screen.nav_control)
 
 
-def test_hls_tab_keeps_paste_and_selects_resolution_and_filename(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fail", [False, True])
+def test_hls_tab_keeps_paste_and_selects_resolution_and_filename(tmp_path, monkeypatch, fail):
     from ytdock.hls import parse_request
+    from ytdock.hls_diagnostics import ffmpeg_failure
 
     command = (
         "curl 'https://example.test/master.m3u8?token=signed' "
@@ -108,6 +110,11 @@ def test_hls_tab_keeps_paste_and_selects_resolution_and_filename(tmp_path, monke
                 "choices": choices,
                 "variants": {"1": {"video_url": "https://example.test/720.m3u8"}},
             }
+        if fail:
+            update({"stage": "stage.downloading_video"})
+            raise ffmpeg_failure(
+                b"[http @ 0x12] HTTP error 403 https://example.test/?sig=signed", 1
+            )
         return {"path": str(downloads / "旅行 剪辑 (1).mp4")}
 
     monkeypatch.setattr(controller, "execute", execute)
@@ -123,16 +130,20 @@ def test_hls_tab_keeps_paste_and_selects_resolution_and_filename(tmp_path, monke
             pipe.send_text("\r")
             await until(lambda: screen.records and screen.records[0].id in screen.config_pages)
             pipe.send_text("\x1b[B\t" + "\x7f" * len("video.mp4") + "旅行 剪辑.mp4\t\r")
-            await until(lambda: screen.records[0].status == "succeeded")
+            await until(lambda: screen.records[0].status == ("failed" if fail else "succeeded"))
             assert requests[0]["hls"] == parse_request(command)
             assert requests[1]["choice"] == choices[1]
             assert requests[1]["variant"] == {"video_url": "https://example.test/720.m3u8"}
             assert requests[1]["filename"] == "旅行 剪辑.mp4"
-            assert "100.0%" in screen.notification()
             record = screen.records[0]
-            assert record.title == "旅行 剪辑 (1).mp4"
             details = record.details()
-            assert "旅行 剪辑.mp4" in details and "旅行 剪辑 (1).mp4" in details
+            assert "旅行 剪辑.mp4" in details
+            if fail:
+                assert "HTTP 403" in details and t("stage.downloading_video") in details
+            else:
+                assert "100.0%" in screen.notification()
+                assert record.title == "旅行 剪辑 (1).mp4"
+                assert "旅行 剪辑 (1).mp4" in details
             assert "secret" not in details and "signed" not in details
 
     asyncio.run(scenario())
