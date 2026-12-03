@@ -17,6 +17,7 @@ import certifi
 
 from .core import Choice, FormatExpired, UserError, safe_text
 from .curl_request import parse_request as parse_request
+from .hls_diagnostics import failure, ffmpeg_failure
 from .hls_playlist import Variant, read_playlist, source_for, variants_from_playlist
 from .i18n import t
 from .media import check_source, process, rate, verify, video_duration
@@ -95,34 +96,38 @@ def run(args, fds, *, timeout=None, on_line=None) -> bytes:
                 if child.wait():
                     length = error.seek(0, os.SEEK_END)
                     error.seek(max(0, length - 8192))
-                    key = (
-                        "not_enough_disk_space"
-                        if b"No space left" in error.read(8192)
-                        else "hls.request_failed"
-                    )
-                    raise UserError(t(key))
-    except (OSError, subprocess.TimeoutExpired):
-        raise UserError(t("hls.request_failed")) from None
+                    raise ffmpeg_failure(error.read(8192), child.returncode)
+    except subprocess.TimeoutExpired:
+        raise failure("hls.reason_timeout") from None
+    except OSError as exc:
+        key = "not_enough_disk_space" if exc.errno == errno.ENOSPC else "hls.reason_ffmpeg_start"
+        raise failure(key) from None
     return output
 
 
 def probe_rendition(source, url, ffprobe, fds, *, timeout=60):
-    return json.loads(
-        run(
-            [
-                ffprobe,
-                "-v",
-                "error",
-                *input_args(source_for(source, url)),
-                "-show_streams",
-                "-show_format",
-                "-of",
-                "json",
-            ],
-            fds,
-            timeout=timeout,
+    try:
+        info = json.loads(
+            run(
+                [
+                    ffprobe,
+                    "-v",
+                    "error",
+                    *input_args(source_for(source, url)),
+                    "-show_streams",
+                    "-show_format",
+                    "-of",
+                    "json",
+                ],
+                fds,
+                timeout=timeout,
+            )
         )
-    )
+        if not isinstance(info.get("streams"), list) or not isinstance(info.get("format"), dict):
+            raise ValueError
+        return info
+    except (AttributeError, ValueError):
+        raise failure("hls.reason_probe_output") from None
 
 
 def picture_streams(info):
@@ -174,7 +179,7 @@ def probe_missing(source, variants, ffprobe, fds, emit):
     def probe(url):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise UserError(t("hls.request_failed"))
+            raise failure("hls.reason_timeout")
         return probe_rendition(source, url, ffprobe, fds, timeout=remaining)
 
     done = 0
@@ -196,7 +201,7 @@ def probe_missing(source, variants, ffprobe, fds, emit):
 def inspect(source, ffprobe, fds, emit):
     emit({"stage": "stage.hls_read_playlist"})
     base, lines = read_playlist(source)
-    variants = variants_from_playlist(base, lines)
+    variants = variants_from_playlist(base, lines, media_url=source["url"])
     probes, first_error = probe_missing(source, variants, ffprobe, fds, emit)
     choices = {}
     for index, variant in enumerate(variants):
@@ -302,9 +307,10 @@ def work(request, emit):
     )
     stem = output_stem(request["filename"])
     directory = Path(request["directory"])
-    # Matroska accepts repeated DTS from standalone HLS audio. NUT preserves
-    # finer timestamps for a single input.
-    media = directory / ("hls.mkv" if variant.audio_url else "hls.nut")
+    # Use FFmpeg's direct MP4 stream-copy path for compatible single inputs.
+    # Other streams still need a flexible intermediate for normalization.
+    extension = "mkv" if variant.audio_url else "nut" if choice.transcode else "mp4"
+    media = directory / f"hls.{extension}"
     output = directory / "verified.mp4"
     progress = {"stage": "stage.downloading_video", "total": duration}
     done = 0.0
@@ -363,9 +369,12 @@ def work(request, emit):
         emit,
         fds,
         report_remux_progress=True,
+        diagnose=ffmpeg_failure,
     )
     emit({"stage": "stage.verifying_file"})
-    actual = verify(output, details, duration, original, ffmpeg, ffprobe, fds)
+    actual = verify(
+        output, details, duration, original, ffmpeg, ffprobe, fds, diagnose=ffmpeg_failure
+    )
     emit({"stage": "stage.saving_downloads", "done": 0, "total": 1})
     try:
         sync_file(output)

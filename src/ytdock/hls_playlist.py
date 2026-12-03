@@ -4,13 +4,15 @@ import http.client
 import ssl
 import time
 from dataclasses import dataclass
+from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 import certifi
 
-from .core import UserError, number
-from .i18n import t
+from .core import number
+from .curl_request import HEADERS
+from .hls_diagnostics import failure, network_reason
 
 MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
 
@@ -36,8 +38,13 @@ def origin(url: str) -> tuple:
 
 
 def source_for(source: dict, url: str) -> dict:
-    cookies = source["cookies"] if origin(url) == origin(source["url"]) else []
-    return source | {"url": url, "cookies": cookies}
+    if origin(url) == origin(source["url"]):
+        return source | {"url": url}
+    return source | {
+        "url": url,
+        "cookies": [],
+        "headers": {name: value for name, value in source["headers"].items() if name in HEADERS},
+    }
 
 
 def read_playlist(source: dict) -> tuple[str, list[str]]:
@@ -48,8 +55,12 @@ def read_playlist(source: dict) -> tuple[str, list[str]]:
         def redirect_request(self, request, fp, code, msg, headers, newurl):
             same_origin = origin(newurl) == origin(url)
             redirected = super().redirect_request(request, fp, code, msg, headers, newurl)
-            if redirected is not None and same_origin and cookie:
-                redirected.add_unredirected_header("Cookie", cookie)
+            if redirected is not None:
+                if same_origin and cookie:
+                    redirected.add_unredirected_header("Cookie", cookie)
+                if not same_origin:
+                    for name in source["headers"].keys() - HEADERS:
+                        redirected.remove_header(name.capitalize())
             return redirected
 
     try:
@@ -69,18 +80,24 @@ def read_playlist(source: dict) -> tuple[str, list[str]]:
                     break
                 body.extend(chunk)
                 if len(body) > MAX_PLAYLIST_BYTES:
-                    raise ValueError
+                    raise failure("hls.reason_playlist_size")
             else:
                 raise TimeoutError
         lines = [line.strip() for line in body.decode("utf-8-sig").splitlines() if line.strip()]
         if not lines or lines[0] != "#EXTM3U":
-            raise ValueError
+            raise failure("hls.reason_invalid_playlist")
         return effective_url, lines
-    except (OSError, ValueError, http.client.HTTPException):
-        raise UserError(t("hls.request_failed")) from None
+    except HTTPError as exc:
+        raise failure("hls.reason_http", status=exc.code) from None
+    except URLError as exc:
+        raise failure(network_reason(exc.reason)) from None
+    except (OSError, http.client.HTTPException) as exc:
+        raise failure(network_reason(exc)) from None
+    except ValueError:
+        raise failure("hls.reason_invalid_playlist") from None
 
 
-def variants_from_playlist(url: str, lines: list[str]) -> list[Variant]:
+def variants_from_playlist(url: str, lines: list[str], *, media_url=None) -> list[Variant]:
     from yt_dlp.utils import parse_codecs, parse_m3u8_attributes
 
     def resolve(uri):
@@ -126,4 +143,4 @@ def variants_from_playlist(url: str, lines: list[str]) -> list[Variant]:
                 number(attrs.get("FRAME-RATE")),
             )
         )
-    return variants if is_master else [Variant(url)]
+    return variants if is_master else [Variant(media_url or url)]

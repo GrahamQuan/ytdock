@@ -13,10 +13,36 @@ import pytest
 from ytdock.controller import Cancelled, execute
 from ytdock.core import UserError
 from ytdock.hls import output_stem, parse_request
-from ytdock.hls_playlist import variants_from_playlist
+from ytdock.hls_diagnostics import ffmpeg_failure
+from ytdock.hls_playlist import source_for, variants_from_playlist
 from ytdock.media import probe, rate, video_stream
 from ytdock.storage import instance_lock
 from ytdock.ui import status_text
+
+
+def test_hls_diagnostics_never_include_provider_text():
+    for stderr in (
+        b"[http @ 0x123] HTTP error 403 Forbidden: https://example.test/seg?sig=secret\n",
+        b"https://example.test/list?sig=secret: Server returned 403 Forbidden\n",
+    ):
+        message = str(ffmpeg_failure(stderr, 1))
+        assert "HTTP 403" in message
+        assert "secret" not in message
+        assert "example.test" not in message
+    assert "24" in str(ffmpeg_failure(b"Cookie: private=secret", 24))
+    assert "Cookie" not in str(ffmpeg_failure(b"Cookie: private=secret", 24))
+
+
+def test_curl_keeps_custom_headers_except_transport_headers():
+    source = parse_request(
+        "curl 'https://example.test/playlist' -H 'X-Playback-Token: demo' "
+        "-H 'Referer: https://example.test/' -H 'Range: bytes=0-5' -b 'session=demo'"
+    )
+    assert source["headers"] == {"x-playback-token": "demo", "referer": "https://example.test/"}
+    assert source_for(source, "https://cdn.example.test/v.m3u8")["headers"] == {
+        "referer": "https://example.test/",
+    }
+    assert source_for(source, "https://cdn.example.test/v.m3u8")["cookies"] == []
 
 
 @pytest.mark.parametrize(
@@ -118,12 +144,16 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
 
     class ProtectedMedia(SimpleHTTPRequestHandler):
         def do_GET(self):
-            requested.append(urlsplit(self.path).path)
+            path = urlsplit(self.path).path
+            requested.append(path)
             if (
                 self.headers.get("Referer") != referer
                 or self.headers.get("Cookie") != "sid=demo!"
                 or self.headers.get("Accept-Language") != ""
             ):
+                self.send_error(403)
+                return
+            if path == "/protected.m3u8" and self.headers.get("X-Playback-Token") != "demo":
                 self.send_error(403)
                 return
             super().do_GET()
@@ -183,6 +213,11 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
             "fast.m3u8\n"
         )
         (media / "master.m3u8").write_text(master)
+        (media / "only.m3u8").write_text(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=150000,RESOLUTION=320x180,FRAME-RATE=24\n"
+            "protected.m3u8\n"
+        )
+        shutil.copyfile(media / "small.m3u8", media / "protected.m3u8")
         (media / "partial.m3u8").write_text(
             master.replace("640x360,FRAME-RATE=30", "640x360").replace(",FRAME-RATE=24", "")
         )
@@ -273,7 +308,7 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
             assert rate(video) == pytest.approx(24, abs=0.01)
             assert [s["channels"] for s in info["streams"] if s["codec_type"] == "audio"] == [1]
 
-            with pytest.raises(UserError):
+            with pytest.raises(UserError, match="HTTP 403"):
                 await perform("inspect_hls", hls=source | {"cookies": []})
 
             for stage in ("stage.downloading_video", "stage.saving_downloads"):
@@ -296,6 +331,27 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
                 assert not any(e.get("stage") == stage and e.get("finished") for e in events)
                 assert set(downloads.iterdir()) == {existing, target}
             assert existing.read_bytes() == b"untouched"
+
+            only_command = command.replace("/master.m3u8?sig=test", "/only.m3u8?sig=secret")
+            only_source = parse_request(only_command)
+            only = await perform("inspect_hls", hls=only_source)
+            assert len(only["choices"]) == 1
+            only_choice = only["choices"][0]
+            only_selected = {
+                "choice": only_choice,
+                "variant": only["variants"][only_choice["video_id"]],
+                "filename": "My clip with spaces.mp4",
+            }
+            with pytest.raises(UserError, match="HTTP 403") as error:
+                await perform("download_hls", hls=only_source, **only_selected)
+            assert "secret" not in str(error.value)
+            assert not (downloads / only_selected["filename"]).exists()
+            only_source = parse_request(only_command + " -H 'X-Playback-Token: demo'")
+            result = await perform("download_hls", hls=only_source, **only_selected)
+            assert result["path"] == str(downloads / only_selected["filename"])
+            assert (
+                video_stream(probe(downloads / only_selected["filename"], ffprobe))["width"] == 320
+            )
 
         with instance_lock(tmp_path / "state") as lock:
             asyncio.run(scenario(lock))

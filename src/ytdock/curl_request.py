@@ -46,6 +46,28 @@ HEADERS = {
     "sec-fetch-user",
     "user-agent",
 }
+# These belong to the HTTP client, a previous cached response, or a single
+# resource. Applying them to every HLS request can change the response body.
+TRANSPORT_HEADERS = {
+    "accept-encoding",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "expect",
+    "host",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "if-unmodified-since",
+    "keep-alive",
+    "proxy-connection",
+    "range",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+}
 HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 SHELL_PART = re.compile(
     r"""(?P<ansi>\$'(?:[^'\\]|\\[\s\S])*')"""
@@ -164,7 +186,7 @@ def read_options(command: str):
             raise ValueError
         if kind == "header":
             name, value = header_argument(argument)
-            if name in HEADERS or name == "cookie":
+            if name not in TRANSPORT_HEADERS:
                 explicit_headers[name] = value
         elif kind == "cookie":
             values = inline_cookies(argument)
