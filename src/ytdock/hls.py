@@ -39,7 +39,7 @@ def output_stem(value: str) -> str:
     return value
 
 
-def input_args(source: dict, *, transfer: bool = False) -> list[str]:
+def input_args(source: dict, executable: str, fds, *, transfer: bool = False) -> list[str]:
     parsed = urlsplit(source["url"])
     args = [
         "-f",
@@ -72,11 +72,16 @@ def input_args(source: dict, *, transfer: bool = False) -> list[str]:
     if source["headers"]:
         args += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in source["headers"].items())]
     if source["cookies"]:
-        # Released FFmpeg versions match against the HTTP Host value.
         host = parsed.hostname
-        default_port = 443 if parsed.scheme == "https" else 80
-        if parsed.port not in (None, default_port):
-            host = parsed.netloc
+        if parsed.netloc != host:
+            # FFmpeg 9.1 matches cookies against the hostname. Older versions
+            # match against the HTTP Host header, including any explicit port.
+            version = run([executable, "-version"], fds, timeout=5)
+            linked = re.search(
+                rb"(?m)^libavformat\s+\d+\.\s*\d+\.\d+\s*/\s*(\d+)\.\s*(\d+)", version
+            )
+            if not linked or tuple(map(int, linked.groups())) < (63, 16):
+                host = parsed.netloc
         scope = f"; path=/; domain={host}"
         if parsed.scheme == "https":
             scope += "; secure"
@@ -141,7 +146,7 @@ def probe_rendition(source, url, ffprobe, fds, *, timeout=60):
                     ffprobe,
                     "-v",
                     "error",
-                    *input_args(source_for(source, url)),
+                    *input_args(source_for(source, url), ffprobe, fds),
                     "-show_streams",
                     "-show_format",
                     "-of",
@@ -286,7 +291,7 @@ def inspect(source, ffprobe, fds, emit):
     }
 
 
-def verify_selection(source, variant, selected, ffprobe, fds):
+def verify_selection(source, variant, selected, ffmpeg, ffprobe, fds):
     info = probe_rendition(source, variant.video_url, ffprobe, fds)
     candidates = [
         video
@@ -311,10 +316,14 @@ def verify_selection(source, variant, selected, ffprobe, fds):
         not variant.has_video_metadata and abs(choice.fps - selected.fps) > tolerance
     ):
         raise FormatExpired(t("hls.selection_changed"))
-    inputs = input_args(source_for(source, variant.video_url), transfer=True)
+    inputs = input_args(source_for(source, variant.video_url), ffmpeg, fds, transfer=True)
     if variant.audio_url:
         # Align the alternate audio to the selected video's HLS timestamps.
-        inputs += ["-isync", "0", *input_args(source_for(source, variant.audio_url), transfer=True)]
+        inputs += [
+            "-isync",
+            "0",
+            *input_args(source_for(source, variant.audio_url), ffmpeg, fds, transfer=True),
+        ]
     maps = ["-map", f"0:{video['index']}"]
     if audio:
         audio_input = 1 if variant.audio_url else 0
@@ -331,7 +340,7 @@ def work(request, emit):
     emit({"stage": "stage.hls_verify_selection"})
     variant = Variant(**request["variant"])
     choice, duration, inputs, maps = verify_selection(
-        source, variant, Choice(**request["choice"]), ffprobe, fds
+        source, variant, Choice(**request["choice"]), ffmpeg, ffprobe, fds
     )
     stem = output_stem(request["filename"])
     directory = Path(request["directory"])
