@@ -92,7 +92,9 @@ Burning subtitles takes additional time. Wait for all processing to finish. File
 
 Only identifiable **original-language subtitles** are offered, with human captions preferred over automatic captions. Automatic translations are not included. For translated subtitles, prepare your own SRT and follow the local subtitle guide below.
 
-Regular videos, Shorts, and single-video links with playlist parameters are supported; only the current video is downloaded. Entire playlists, channels, live streams, upcoming premieres, login-required videos, HDR, and download resuming are not supported. The app reports an error if it cannot reliably select the audio track.
+Regular videos, Shorts, and single-video links with playlist parameters are supported; only the current video is downloaded. Entire playlists, channels, live streams, upcoming premieres, login-required videos, and HDR are not supported. The app reports an error if it cannot reliably select the audio track.
+
+YT Download retries temporary network failures automatically. If a transfer still fails, submit the same video, resolution, and audio selection again within seven days to reuse any resumable data. The app verifies the finished video before saving it to Downloads.
 
 ## Compress a local video
 

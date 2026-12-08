@@ -39,7 +39,7 @@ def output_stem(value: str) -> str:
     return value
 
 
-def input_args(source: dict) -> list[str]:
+def input_args(source: dict, *, transfer: bool = False) -> list[str]:
     parsed = urlsplit(source["url"])
     args = [
         "-f",
@@ -47,10 +47,26 @@ def input_args(source: dict) -> list[str]:
         "-protocol_whitelist",
         "http,https,tcp,tls,crypto,httpproxy",
         "-rw_timeout",
-        "20000000",
+        "45000000" if transfer else "20000000",
+        # FFmpeg counts failed segment attempts toward its playlist reload limit.
         "-max_reload",
-        "3",
+        "12" if transfer else "3",
     ]
+    if transfer:
+        args += [
+            "-seg_max_retry",
+            "3",
+            "-reconnect",
+            "1",
+            "-reconnect_on_network_error",
+            "1",
+            "-reconnect_on_http_error",
+            "408,429,5xx",
+            "-reconnect_delay_max",
+            "5",
+            "-reconnect_max_retries",
+            "3",
+        ]
     if parsed.scheme == "https":
         args += ["-tls_verify", "1", "-ca_file", certifi.where()]
     if source["headers"]:
@@ -93,10 +109,22 @@ def run(args, fds, *, timeout=None, on_line=None) -> bytes:
                     output = b""
                     for line in child.stdout:
                         on_line(line)
-                if child.wait():
+                code = child.wait()
+                if code:
                     length = error.seek(0, os.SEEK_END)
                     error.seek(max(0, length - 8192))
-                    raise ffmpeg_failure(error.read(8192), child.returncode)
+                    raise ffmpeg_failure(error.read(8192), code)
+                if on_line is not None:
+                    # HLS can skip a segment and still exit successfully.
+                    # Duration alone can miss a hole in the packet timeline.
+                    error.seek(0)
+                    for line in error:
+                        if re.search(
+                            rb"\[hls @ [0-9a-fx]+\] (?:Segment \d+ of playlist \d+ "
+                            rb"failed too many times, skipping|skipping \d+ segments ahead)",
+                            line,
+                        ):
+                            raise failure("hls.reason_segment")
     except subprocess.TimeoutExpired:
         raise failure("hls.reason_timeout") from None
     except OSError as exc:
@@ -283,10 +311,10 @@ def verify_selection(source, variant, selected, ffprobe, fds):
         not variant.has_video_metadata and abs(choice.fps - selected.fps) > tolerance
     ):
         raise FormatExpired(t("hls.selection_changed"))
-    inputs = input_args(source_for(source, variant.video_url))
+    inputs = input_args(source_for(source, variant.video_url), transfer=True)
     if variant.audio_url:
         # Align the alternate audio to the selected video's HLS timestamps.
-        inputs += ["-isync", "0", *input_args(source_for(source, variant.audio_url))]
+        inputs += ["-isync", "0", *input_args(source_for(source, variant.audio_url), transfer=True)]
     maps = ["-map", f"0:{video['index']}"]
     if audio:
         audio_input = 1 if variant.audio_url else 0
@@ -334,7 +362,7 @@ def work(request, emit):
             ffmpeg,
             "-hide_banner",
             "-v",
-            "error",
+            "warning",
             "-nostdin",
             "-n",
             "-xerror",

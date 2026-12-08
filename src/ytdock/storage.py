@@ -140,6 +140,9 @@ def remove_owned(path: Path, downloads: Path):
 
 
 def recover(downloads: Path) -> list[Path]:
+    from .youtube_resume import expire_checkpoints
+
+    expire_checkpoints(downloads)
     residuals = []
     for path in downloads.glob(PREFIX + "*"):
         if not owned(path, downloads):
