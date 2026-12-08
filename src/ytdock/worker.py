@@ -21,6 +21,7 @@ from .core import (
 )
 from .i18n import set_language, t
 from .media import process, verify
+from .youtube_resume import download_checkpoint
 
 
 class QuietLogger:
@@ -100,7 +101,19 @@ def download_stream(info: dict, fmt: dict, path: Path, stage: str, quickjs: str)
         )
 
     emit({"stage": stage, "done": 0, "total": fmt.get("filesize"), "download": True})
-    params = options(quickjs) | {"outtmpl": str(path), "progress_hooks": [hook]}
+
+    def retry_delay(attempt):
+        return min(2 ** (attempt - 1), 8)
+
+    params = options(quickjs) | {
+        "outtmpl": str(path),
+        "progress_hooks": [hook],
+        "socket_timeout": 45,
+        "retries": 5,
+        "fragment_retries": 5,
+        "retry_sleep_functions": {"http": retry_delay, "fragment": retry_delay},
+        "continuedl": True,
+    }
     details = copy.deepcopy(info)
     details.pop("requested_formats", None)
     details.pop("requested_downloads", None)
@@ -263,16 +276,17 @@ def work(request: dict):
         capabilities(request["ffmpeg"], request["ffprobe"], directory, tuple(request["pass_fds"]))
         raw_caption = download_caption(info, caption, directory, request["quickjs"], emit)
     formats = {str(f["format_id"]): f for f in info["formats"]}
-    video = directory / "video.media"
-    download_stream(
-        info, formats[selected.video_id], video, "stage.downloading_video", request["quickjs"]
-    )
-    audio = None
-    if selected.audio_id:
-        audio = directory / "audio.media"
-        download_stream(
-            info, formats[selected.audio_id], audio, "stage.downloading_audio", request["quickjs"]
-        )
+    video_format = formats[selected.video_id]
+    audio_format = formats[selected.audio_id] if selected.audio_id else None
+    with download_checkpoint(directory, info, video_format, audio_format) as streams:
+        video = streams / "video.media"
+        download_stream(info, video_format, video, "stage.downloading_video", request["quickjs"])
+        audio = None
+        if audio_format:
+            audio = streams / "audio.media"
+            download_stream(
+                info, audio_format, audio, "stage.downloading_audio", request["quickjs"]
+            )
     output = directory / "verified.mp4"
     fds = tuple(request["pass_fds"])
     source = process(

@@ -141,9 +141,13 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
     media.mkdir()
     referer = "https://example.test/watch"
     requested = []
+    failed_requests = []
+    failures_remaining = 0
+    disconnect_once = False
 
     class ProtectedMedia(SimpleHTTPRequestHandler):
         def do_GET(self):
+            nonlocal disconnect_once, failures_remaining
             path = urlsplit(self.path).path
             requested.append(path)
             if (
@@ -155,6 +159,15 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
                 return
             if path == "/protected.m3u8" and self.headers.get("X-Playback-Token") != "demo":
                 self.send_error(403)
+                return
+            if path == "/small8.ts" and failures_remaining:
+                failures_remaining -= 1
+                failed_requests.append(path)
+                if disconnect_once:
+                    disconnect_once = False
+                    self.close_connection = True
+                else:
+                    self.send_error(503)
                 return
             super().do_GET()
 
@@ -170,7 +183,7 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
 
-    def make_hls(name, *args):
+    def make_hls(name, *args, duration="3"):
         subprocess.run(
             [
                 ffmpeg,
@@ -181,7 +194,7 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
                 "lavfi",
                 *args,
                 "-t",
-                "3",
+                duration,
                 "-f",
                 "hls",
                 "-hls_playlist_type",
@@ -193,9 +206,20 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
 
     try:
         make_hls("large", "-i", "testsrc2=s=640x360:r=30", "-c:v", "libx264")
-        make_hls("small", "-i", "testsrc2=s=320x180:r=24", "-c:v", "libx264")
+        make_hls(
+            "small",
+            "-i",
+            "testsrc2=s=320x180:r=24",
+            "-c:v",
+            "libx264",
+            "-g",
+            "24",
+            "-hls_time",
+            "1",
+            duration="12",
+        )
         make_hls("fast", "-i", "testsrc2=s=320x180:r=30", "-c:v", "libx264")
-        make_hls("mono", "-i", "sine=f=440", "-ac", "1", "-c:a", "aac")
+        make_hls("mono", "-i", "sine=f=440", "-ac", "1", "-c:a", "aac", duration="12")
         make_hls("stereo", "-i", "sine=f=880", "-ac", "2", "-c:a", "aac")
         master = (
             "#EXTM3U\n"
@@ -231,6 +255,7 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
         source = parse_request(command)
 
         async def scenario(lock):
+            nonlocal disconnect_once, failures_remaining
             request = {"ffmpeg": ffmpeg, "ffprobe": ffprobe, "hls": source}
             events = []
 
@@ -281,7 +306,11 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
             }
             events.clear()
             requested.clear()
+            failures_remaining = 2
+            disconnect_once = True
             result = await perform("download_hls", **selected)
+            assert failed_requests == ["/small8.ts"] * 2
+            assert requested.count("/small8.ts") == 3
             assert {path for path in requested if path.endswith(".m3u8")} == {
                 "/small.m3u8",
                 "/mono.m3u8",
@@ -306,7 +335,19 @@ def test_hls_download_with_protected_segments_and_separate_audio(tmp_path):
             video = video_stream(info)
             assert (video["width"], video["height"]) == (320, 180)
             assert rate(video) == pytest.approx(24, abs=0.01)
+            assert int(video["nb_frames"]) == 12 * 24
             assert [s["channels"] for s in info["streams"] if s["codec_type"] == "audio"] == [1]
+
+            failed_target = downloads / "Missing segment.mp4"
+            failures_remaining = 20
+            failed_requests.clear()
+            events.clear()
+            with pytest.raises(UserError, match="HLS 分片|HLS segment|HTTP 503"):
+                await perform("download_hls", **(selected | {"filename": failed_target.name}))
+            assert 1 < len(failed_requests) < 20
+            assert not any(e.get("stage") == "stage.packaging_mp4" for e in events)
+            assert not failed_target.exists()
+            failures_remaining = 0
 
             with pytest.raises(UserError, match="HTTP 403"):
                 await perform("inspect_hls", hls=source | {"cookies": []})
