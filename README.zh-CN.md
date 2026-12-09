@@ -23,7 +23,7 @@
 curl -fsSL https://raw.githubusercontent.com/GrahamQuan/ytdock/main/install.sh | bash
 ```
 
-命令会下载并安装最新稳定版，无需管理员权限。安装完成后不会自动启动程序。
+首次运行会安装最新稳定版。再次运行会覆盖更新现有安装，并保留配置和视频。如果使用自定义安装目录，请确保其 ytdock 命令在 PATH 中。
 
 也可以从 [GitHub Releases](https://github.com/GrahamQuan/ytdock/releases) 下载 `macos-arm64.zip` 安装包，**完整解压**后双击 `Install.command`。想先试用，可双击解压目录中的 `Start.command`。
 
@@ -160,10 +160,10 @@ brew install ffmpeg
 升级到最新稳定版：
 
 ```sh
-~/.local/bin/ytdock --lang zh-CN --upgrade
+ytdock --lang zh-CN upgrade
 ```
 
-升级时请保持终端打开，等出现完成提示后再启动。
+也支持原命令 `ytdock --upgrade`。发现新版后，命令会下载 Release 的安装包和校验文件，全部通过 SHA256 校验后再替换旧版。完成后自动返回终端，无需按 Ctrl+C。
 
 如果 YTDock 0.9.0 提示「Cannot download the release. Check your network and try again.」，或旧版不支持 `--upgrade`，可以用安装脚本原地升级一次。脚本通过 macOS 自带的 `curl` 下载，绕过旧版升级器的证书配置。
 

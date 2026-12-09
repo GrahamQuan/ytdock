@@ -27,10 +27,10 @@ def confirm_preview_size(question):
 
 
 def main():
-    if len(sys.argv) == 5 and sys.argv[1] == "--upgrade-worker":
+    if len(sys.argv) == 4 and sys.argv[1] == "--upgrade-worker":
         from .upgrade import worker
 
-        return worker(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+        return worker(sys.argv[2], int(sys.argv[3]))
     # Read the locale before constructing translated help and startup diagnostics.
     language_parser = argparse.ArgumentParser(add_help=False)
     language_parser.add_argument("--lang", choices=LANGUAGES, default="en")
@@ -44,6 +44,7 @@ def main():
     )
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--version", "-v", action="store_true", help=t("version.help"))
+    actions.add_argument("command", nargs="?", choices=["upgrade"], help=t("upgrade.help"))
     actions.add_argument("--upgrade", action="store_true", help=t("upgrade.help"))
     actions.add_argument(
         "--check",
@@ -102,7 +103,7 @@ def main():
 
             print("YTDock " + get_version())
             return 0
-        if args.upgrade:
+        if args.upgrade or args.command == "upgrade":
             from .upgrade import run
 
             return run()

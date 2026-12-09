@@ -10,7 +10,6 @@ import shutil
 import signal
 import ssl
 import stat
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -29,7 +28,6 @@ from .version import get_version
 
 REPOSITORY = "https://github.com/GrahamQuan/ytdock"
 LATEST = "https://api.github.com/repos/GrahamQuan/ytdock/releases/latest"
-_handoff_writers = []  # Deliberately held until the old process actually exits.
 
 
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):
@@ -128,6 +126,11 @@ def package_urls(data):
     assets = data.get("assets")
     if not isinstance(assets, list):
         raise UserError(t("upgrade.missing_asset"))
+    zip_name = root + ".zip"
+    if any(
+        isinstance(a, dict) and a.get("name") in (zip_name, zip_name + ".sha256") for a in assets
+    ):
+        wanted += (zip_name, zip_name + ".sha256")
     urls = []
     for name in wanted:
         matches = [a for a in assets if isinstance(a, dict) and a.get("name") == name]
@@ -138,13 +141,7 @@ def package_urls(data):
     return root, urls
 
 
-def prepare(root, data):
-    name, urls = package_urls(data)
-    archive = root / (name + ".tar.gz")
-    checksum = root / (archive.name + ".sha256")
-    print(t("upgrade.downloading"), flush=True)
-    download(urls[0], archive, 512 * 1024 * 1024)
-    download(urls[1], checksum, 1024)
+def verify_checksum(archive, checksum):
     try:
         checksum_text = checksum.read_text(encoding="ascii")
     except UnicodeError:
@@ -154,6 +151,19 @@ def prepare(root, data):
         digest = hashlib.file_digest(file, "sha256").hexdigest()
     if not match or digest != match[1].lower():
         raise UserError(t("upgrade.checksum"))
+
+
+def prepare(root, data):
+    name, urls = package_urls(data)
+    print(t("upgrade.downloading"), flush=True)
+    for url in urls:
+        path = root / url.rsplit("/", 1)[1]
+        download(url, path, 1024 if path.suffix == ".sha256" else 512 * 1024 * 1024)
+    for url in urls:
+        if url.endswith(".sha256"):
+            checksum = root / url.rsplit("/", 1)[1]
+            verify_checksum(checksum.with_suffix(""), checksum)
+    archive = root / (name + ".tar.gz")
     extracted = root / "extracted"
     extracted.mkdir()
     try:
@@ -207,22 +217,17 @@ def handoff(root, installed, source, prefix, lock):
             }
         )
     )
-    reader, writer = os.pipe()
+    executable = str(helper / "ytdock")
+    os.set_inheritable(lock, True)
     try:
-        subprocess.Popen(
-            [str(helper / "ytdock"), "--upgrade-worker", str(root), str(lock), str(reader)],
-            pass_fds=(lock, reader),
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
+        # Replace the foreground process so the shell receives the installer's exit status.
+        os.execve(
+            executable,
+            [executable, "--upgrade-worker", str(root), str(lock)],
+            dict(os.environ) | {"PYINSTALLER_RESET_ENVIRONMENT": "1"},
         )
-    except BaseException:
-        os.close(writer)
-        raise
     finally:
-        os.close(reader)
-    _handoff_writers.append(writer)
-    # The inherited open-file description keeps the global flock continuously held.
-    # The updater waits for pipe EOF, so replacement starts only after this process exits.
+        os.set_inheritable(lock, False)
 
 
 def run():
@@ -236,7 +241,6 @@ def run():
     with instance_lock(system_directory("support") / APP_ID) as lock:
         owned_install(installed, prefix)
         root = Path(tempfile.mkdtemp(prefix="ytdock-upgrade-")).resolve()
-        transferred = False
         old = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
 
         def cancel(signum, frame):
@@ -259,8 +263,6 @@ def run():
             for sig in old:
                 signal.signal(sig, signal.SIG_IGN)
             handoff(root, installed, source, prefix, lock)
-            transferred = True
-            return 0
         except KeyboardInterrupt:
             print(t("upgrade.cancelled"), flush=True)
             return 130
@@ -269,13 +271,12 @@ def run():
                 t("not_enough_disk_space") if exc.errno == 28 else t("upgrade.install_failed")
             ) from None
         finally:
-            if not transferred:
-                cleanup(root)
+            cleanup(root)
             for sig, handler in old.items():
                 signal.signal(sig, handler)
 
 
-def worker(root, lock, parent):
+def worker(root, lock):
     """Private inherited-FD entry. Never acquire a second global lock description."""
     root = Path(root)
     cleanup_allowed = False
@@ -296,7 +297,7 @@ def worker(root, lock, parent):
         if (actual.st_dev, actual.st_ino) != (
             expected_stat.st_dev,
             expected_stat.st_ino,
-        ) or not stat.S_ISFIFO(os.fstat(parent).st_mode):
+        ):
             raise UserError(t("upgrade.not_owned"))
         source = (root / data["source"]).resolve()
         if not source.is_relative_to(root.resolve() / "extracted"):
@@ -304,9 +305,6 @@ def worker(root, lock, parent):
         cleanup_allowed = True
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, signal.SIG_IGN)
-        while os.read(parent, 1):
-            pass
-        os.close(parent)
         command = install_bundle(source, Path(data["prefix"]), Path(data["home"]), data["shell"])
         print(t("upgrade.complete", command=command), flush=True)
         return 0

@@ -1,11 +1,9 @@
 import hashlib
 import json
 import os
-import signal
 import subprocess
 import sys
 import tarfile
-import time
 from pathlib import Path
 
 import pytest
@@ -133,9 +131,17 @@ def test_invalid_assets_and_platform(tmp_path, monkeypatch, problem):
         upgrade.package_urls(data)
 
 
-@pytest.mark.parametrize("problem", [None, "checksum", "traversal", "version"])
+@pytest.mark.parametrize("problem", [None, "checksum", "zip_checksum", "traversal", "version"])
 def test_real_archive_verification(tmp_path, monkeypatch, problem):
     data = metadata()
+    zip_name = "ytdock-v2.0.0-macos-arm64.zip"
+    for asset in (zip_name, zip_name + ".sha256"):
+        data["assets"].append(
+            dict(
+                name=asset,
+                browser_download_url=f"{upgrade.REPOSITORY}/releases/download/v2.0.0/{asset}",
+            )
+        )
     name, urls = upgrade.package_urls(data)
     source = bundle(
         tmp_path / "build" / name / "ytdock", "3.0.0" if problem == "version" else "2.0.0"
@@ -151,6 +157,11 @@ def test_real_archive_verification(tmp_path, monkeypatch, problem):
     def fetch(url, path, limit):
         if url == urls[0]:
             path.write_bytes(archive.read_bytes())
+        elif path.name == zip_name:
+            path.write_bytes(b"ZIP")
+        elif path.name == zip_name + ".sha256":
+            expected = "0" * 64 if problem == "zip_checksum" else hashlib.sha256(b"ZIP").hexdigest()
+            path.write_text(f"{expected}  {zip_name}\n")
         else:
             path.write_text(
                 ("0" * 64 if problem == "checksum" else digest) + "  " + name + ".tar.gz\n"
@@ -194,78 +205,46 @@ def test_plain_http_never_opened(tmp_path):
         upgrade.download("http://example.invalid", tmp_path / "file", 100)
 
 
-def test_update_worker_waits_and_keeps_lock_then_preserves_configuration(installed, tmp_path):
+def test_foreground_handoff_preserves_configuration(installed, tmp_path):
     home, prefix, destination, state = installed
     root = tmp_path / "ytdock-upgrade-test"
     root.mkdir(mode=0o700)
     source = bundle(root / "extracted" / "release" / "ytdock", "2.0.0")
-    (root / "upgrade.json").write_text(
-        json.dumps(
-            dict(
-                app="ytdock",
-                uid=os.getuid(),
-                prefix=str(prefix),
-                home=str(home),
-                shell="/bin/zsh",
-                language="en",
-                source=str(source.relative_to(root)),
-            )
-        )
-    )
-    reader, writer = os.pipe()
-    # sys.executable is patched to a bundle fixture; run this controlled child with Python.
+    helper = destination / "ytdock"
     python = Path(sys.prefix) / "bin/python"
-    script = (
-        "import sys; from pathlib import Path; from ytdock import upgrade; "
-        "upgrade.system_directory=lambda _:Path(sys.argv[4]); "
-        "sys.exit(upgrade.worker(sys.argv[1],int(sys.argv[2]),int(sys.argv[3])))"
+    helper.write_text(
+        f"#!{python}\n"
+        "import sys\nfrom pathlib import Path\nfrom ytdock import upgrade, storage\n"
+        f"upgrade.system_directory = lambda _: Path({str(state)!r})\n"
+        "try:\n"
+        "    with storage.instance_lock(upgrade.system_directory('support') / 'ytdock'):\n"
+        "        sys.exit('lost installation lock')\n"
+        "except upgrade.UserError:\n    pass\n"
+        "sys.exit(upgrade.worker(sys.argv[2], int(sys.argv[3])))\n"
     )
-    process = None
-    try:
-        with storage.instance_lock(state / "ytdock") as lock:
-            # Production handoff ignores SIGINT before spawning; inherit the same
-            # disposition here, including while the child's Python imports run.
-            previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
-            try:
-                process = subprocess.Popen(
-                    [str(python), "-c", script, str(root), str(lock), str(reader), str(state)],
-                    pass_fds=(lock, reader),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-            finally:
-                signal.signal(signal.SIGINT, previous_handler)
-            os.close(reader)
-            reader = -1
-            time.sleep(0.2)
-            assert process.poll() is None
-            assert (destination / "ytdock").read_text() == "application 1.0.0"
-        # Parent descriptor is gone; the updater must still keep the SAME flock alive.
-        with pytest.raises(UserError):
-            with storage.instance_lock(state / "ytdock"):
-                pass
-        process.send_signal(signal.SIGINT)
-        os.close(writer)
-        writer = -1
-        stdout, stderr = process.communicate(timeout=10)
-        assert process.returncode == 0, (stdout, stderr)
-        assert (destination / "ytdock").read_text() == "application 2.0.0"
-        assert install.read_json(destination / "installation.json")["preferences"] == {
-            "language": "zh-CN",
-            "custom": "keep",
-        }
-        assert (home / "video.mp4").read_bytes() == b"untouched"
-        assert not root.exists()
-        with storage.instance_lock(state / "ytdock"):
-            pass
-    finally:
-        for fd in (reader, writer):
-            if fd >= 0:
-                os.close(fd)
-        if process and process.poll() is None:
-            process.kill()
-            process.wait()
+    manifest = install.read_json(destination / "bundle.json")
+    manifest["files"] = install.inventory(destination)
+    (destination / "bundle.json").write_text(json.dumps(manifest))
+    script = (
+        "import sys; from pathlib import Path; from ytdock import upgrade, storage\n"
+        "root, dest, source, prefix, state = map(Path, sys.argv[1:])\n"
+        "with storage.instance_lock(state / 'ytdock') as lock:\n"
+        "    upgrade.handoff(root, dest, source, prefix, lock)\n"
+    )
+    result = subprocess.run(
+        [python, "-c", script, root, destination, source, prefix, state],
+        env=os.environ | {"HOME": str(home), "SHELL": "/bin/zsh"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (destination / "ytdock").read_text() == "application 2.0.0"
+    assert install.read_json(destination / "installation.json")["preferences"]["custom"] == "keep"
+    assert (home / "video.mp4").read_bytes() == b"untouched"
+    assert not root.exists()
+    with storage.instance_lock(state / "ytdock"):
+        pass
 
 
 def test_install_failure_rolls_back_custom_install(installed, tmp_path, monkeypatch):
@@ -286,31 +265,22 @@ def test_install_failure_rolls_back_custom_install(installed, tmp_path, monkeypa
     assert (home / "video.mp4").read_bytes() == b"untouched"
 
 
-def test_handoff_copies_updater_and_passes_lock_and_parent_pipe(installed, tmp_path, monkeypatch):
-    root = tmp_path / "ytdock-upgrade-handoff"
+def test_failed_handoff_returns_error_and_preserves_install(installed, tmp_path, monkeypatch):
+    root = tmp_path / "ytdock-upgrade-fail"
     root.mkdir(mode=0o700)
     source = bundle(root / "extracted" / "new" / "ytdock", "2.0.0")
-    seen = []
-    monkeypatch.setattr(
-        upgrade.subprocess, "Popen", lambda args, **kwargs: seen.append((args, kwargs))
-    )
-    writers_before = len(upgrade._handoff_writers)
-    try:
-        with storage.instance_lock(installed[3] / "ytdock") as lock:
-            upgrade.handoff(root, installed[2], source, installed[1], lock)
-            args, options = seen[0]
-            assert args[:2] == [str(root / "updater/ytdock"), "--upgrade-worker"]
-            assert options["pass_fds"][0] == lock and options["start_new_session"]
-            assert "shell" not in options
-            assert install.verify_bundle(root / "updater")["version"] == "1.0.0"
-            request = install.read_json(root / "upgrade.json")
-            assert request["prefix"] == str(installed[1])
-            assert (installed[2] / "ytdock").read_text() == "application 1.0.0"
-            assert len(upgrade._handoff_writers) == writers_before + 1
-    finally:
-        for fd in upgrade._handoff_writers[writers_before:]:
-            os.close(fd)
-        del upgrade._handoff_writers[writers_before:]
+    monkeypatch.setattr(upgrade.tempfile, "mkdtemp", lambda **kw: str(root))
+    monkeypatch.setattr(upgrade, "release", lambda _: metadata())
+    monkeypatch.setattr(upgrade, "prepare", lambda *_: source)
+
+    def fail(*args):
+        raise OSError("cannot execute updater")
+
+    monkeypatch.setattr(os, "execve", fail)
+    with pytest.raises(UserError):
+        upgrade.run()
+    assert not root.exists()
+    assert (installed[2] / "ytdock").read_text() == "application 1.0.0"
 
 
 def test_download_loads_bundled_roots_without_system_certificates(tmp_path, monkeypatch):
@@ -347,3 +317,12 @@ def test_download_loads_bundled_roots_without_system_certificates(tmp_path, monk
 
     monkeypatch.setattr(upgrade.urllib.request, "build_opener", build)
     upgrade.download(upgrade.LATEST, tmp_path / "response", 100)
+
+
+@pytest.mark.parametrize("args", [["upgrade"], ["--lang", "zh-CN", "upgrade"], ["--upgrade"]])
+def test_cli_upgrade_alias(monkeypatch, args):
+    from ytdock import cli
+
+    monkeypatch.setattr(sys, "argv", ["ytdock", *args])
+    monkeypatch.setattr(upgrade, "run", lambda: 17)
+    assert cli.main() == 17

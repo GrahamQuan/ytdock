@@ -23,7 +23,7 @@ Open Terminal, paste this command, and press Enter:
 curl -fsSL https://raw.githubusercontent.com/GrahamQuan/ytdock/main/install.sh | bash
 ```
 
-This downloads and installs the latest stable release without administrator access. The app does not launch automatically after installation.
+Run this command for a fresh install or to update in place. Updates preserve your configuration and videos. For a custom installation prefix, put its ytdock command on PATH first.
 
 Alternatively, download the `macos-arm64.zip` package from [GitHub Releases](https://github.com/GrahamQuan/ytdock/releases), **extract the entire archive**, and double-click `Install.command`. To try it without installing, double-click `Start.command` in the extracted folder.
 
@@ -165,10 +165,10 @@ Check your version:
 Upgrade to the latest stable release:
 
 ```sh
-~/.local/bin/ytdock --upgrade
+ytdock upgrade
 ```
 
-Keep Terminal open until the upgrade completion message appears, then launch again.
+The original `ytdock --upgrade` command also works. When a newer release is available, YTDock downloads the release packages and their checksums, verifies each SHA256 digest, then replaces the installed version. The command exits automatically when the update finishes.
 
 If YTDock 0.9.0 reports `Cannot download the release. Check your network and try again.`, or your version lacks `--upgrade`, use the installer once to upgrade in place. It downloads through macOS `curl`, independent of the old updater's certificate settings.
 

@@ -29,6 +29,16 @@ main() (
             *) fail "Download failed (HTTP $status)." ;;
         esac
     }
+    # A managed command on PATH may belong to a custom installation prefix.
+    command_path=$(type -P ytdock || true)
+    prefix=''
+    case "$command_path" in
+        /*/bin/ytdock)
+            candidate=${command_path%/bin/ytdock}
+            if [ -L "$command_path" ] && [ "$(readlink "$command_path")" = "$candidate/share/ytdock/ytdock" ]; then
+                prefix=$candidate
+            fi ;;
+    esac
     fetch 'https://api.github.com/repos/GrahamQuan/ytdock/releases/latest' "$temporary/release.json"
     field() { plutil -extract "$1" raw -o - "$temporary/release.json" 2>/dev/null; }
     tag=$(field tag_name) || fail 'Invalid GitHub release response.'
@@ -62,6 +72,8 @@ main() (
     run tar -xzf "$archive" -C extracted || fail 'Extraction failed. Check available disk space.'
     executable="$temporary/extracted/$root/ytdock/ytdock"
     [ -f "$executable" ] && [ -x "$executable" ] && [ ! -L "$executable" ] || fail 'Installer is missing.'
-    run "$executable" --install || fail 'Installation failed; see the diagnostic above.'
+    set -- --install
+    if [ -n "$prefix" ]; then set -- "$@" --prefix "$prefix"; fi
+    run "$executable" "$@" || fail 'Installation failed; see the diagnostic above.'
 )
 main "$@"

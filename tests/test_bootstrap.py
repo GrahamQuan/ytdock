@@ -25,9 +25,7 @@ def fixture(tmp_path, mode="ok"):
     name = root + ".tar.gz"
     archive = tmp_path / name
     with tarfile.open(archive, "w:gz") as tar:
-        body = (
-            b'#!/bin/bash\n[ "$1" = --install ] || exit 1\nprintf installed > "$HOME/installed"\n'
-        )
+        body = b'#!/bin/bash\n[ "$1" = --install ] || exit 1\necho "$@" > "$HOME/installed"\n'
         entry = tarfile.TarInfo(root + "/ytdock/ytdock")
         entry.mode = 0o755
         entry.size = len(body)
@@ -172,4 +170,22 @@ def test_corrupt_archive_does_not_install(tmp_path):
     )
     assert result.returncode == 1
     assert not (tmp_path / "installed").exists()
+    assert not list(scratch.iterdir())
+
+
+def test_pipeline_updates_managed_prefix_on_path(tmp_path):
+    env, scratch = fixture(tmp_path)
+    prefix = tmp_path / "custom prefix"
+    command = prefix / "bin/ytdock"
+    executable = prefix / "share/ytdock/ytdock"
+    executable.parent.mkdir(parents=True)
+    executable.touch(mode=0o755)
+    command.parent.mkdir()
+    command.symlink_to(executable)
+    env["PATH"] = f"{command.parent}:{env['PATH']}"
+    result = subprocess.run(
+        ["/bin/bash"], input=SCRIPT.read_text(), text=True, capture_output=True, env=env, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "installed").read_text().strip() == f"--install --prefix {prefix}"
     assert not list(scratch.iterdir())
