@@ -120,7 +120,8 @@ def owned(path: Path, downloads: Path) -> bool:
             return False
         data = json.loads(marker.read_text())
         return (
-            data.get("app") == "ytdock-v1"
+            isinstance(data, dict)
+            and data.get("app") == "ytdock-v1"
             and data.get("uid") == os.getuid()
             and isinstance(data.get("token"), str)
             and len(data["token"]) == 32
@@ -152,7 +153,7 @@ def recover(downloads: Path) -> list[Path]:
             fd = lock_fd(path / "lease")
         except BlockingIOError:
             continue
-        except OSError:
+        except (OSError, UserError):
             residuals.append(path)
             continue
         try:

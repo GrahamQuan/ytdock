@@ -295,18 +295,7 @@ async def select_local_subtitles(info, downloads):
     return await select_local_export(info, downloads, preview=False)
 
 
-async def select_local_export(info, downloads, *, preview):
-    options = ["preview.export" if preview else "local_subtitles.continue"]
-    if preview and info["forced"]:
-        options.append("preview.burn")
-    if preview:
-        options.append("preview.broad")
-        if info["forced"]:
-            options.append("preview.broad_burn")
-        options.append("preview.quality")
-        if info["forced"]:
-            options.append("preview.quality_burn")
-    options.append("local_subtitles.cancel")
+def choice_menu(options, label, *, cancel=None):
     index = 0
     bindings = KeyBindings()
     language_bindings(bindings)
@@ -323,13 +312,46 @@ async def select_local_export(info, downloads, *, preview):
 
     @bindings.add("enter")
     def submit(event):
-        event.app.exit(result=options[index] if preview else index == 0)
+        event.app.exit(result=options[index])
 
     @bindings.add("escape")
     def back(event):
-        event.app.exit(result=False)
+        event.app.exit(result=cancel)
 
     exit_bindings(bindings, lambda event: event.app.exit(exception=KeyboardInterrupt()))
+
+    def rows():
+        result = []
+        for i, key in enumerate(options):
+            if i == index:
+                result.append(("[SetCursorPosition]", ""))
+            result.append(
+                (
+                    "class:selected" if i == index else "",
+                    ("❯ " if i == index else "  ")
+                    + label(i, key)
+                    + ("\n" if i < len(options) - 1 else ""),
+                )
+            )
+        return result
+
+    control = FormattedTextControl(rows, focusable=True, show_cursor=False)
+    return bindings, control
+
+
+async def select_local_export(info, downloads, *, preview):
+    options = ["preview.export" if preview else "local_subtitles.continue"]
+    if preview and info["forced"]:
+        options.append("preview.burn")
+    if preview:
+        options.append("preview.broad")
+        if info["forced"]:
+            options.append("preview.broad_burn")
+        options.append("preview.quality")
+        if info["forced"]:
+            options.append("preview.quality_burn")
+    options.append("local_subtitles.cancel")
+    bindings, control = choice_menu(options, lambda i, key: t(key), cancel=False)
 
     def details():
         audio = info["audio"]
@@ -361,22 +383,6 @@ async def select_local_export(info, downloads, *, preview):
             directory=downloads,
         )
 
-    def rows():
-        result = []
-        for i, key in enumerate(options):
-            if i == index:
-                result.append(("[SetCursorPosition]", ""))
-            result.append(
-                (
-                    "class:selected" if i == index else "",
-                    ("❯ " if i == index else "  ")
-                    + t(key)
-                    + ("\n" if i < len(options) - 1 else ""),
-                )
-            )
-        return result
-
-    control = FormattedTextControl(rows, focusable=True, show_cursor=False)
     app = Application(
         layout=Layout(
             HSplit(
@@ -411,7 +417,8 @@ async def select_local_export(info, downloads, *, preview):
         style=STYLE,
         full_screen=False,
     )
-    return await app.run_async()
+    selected = await app.run_async()
+    return selected if preview else selected == "local_subtitles.continue"
 
 
 async def read_input(mode="download", text="") -> tuple[str, str]:
@@ -480,53 +487,17 @@ async def read_url() -> str:
 async def select_compression(info, downloads):
     from .compression import PROFILES
 
-    index = 0
-    options = list(PROFILES)
-    bindings = KeyBindings()
-    language_bindings(bindings)
+    def label(i, key):
+        description = (
+            "stronger_compression_may_lose_visible_detail"
+            if i == 0
+            else "preserve_more_detail_slower_potentially_larger_files"
+        )
+        return (
+            t(PROFILES[key]["label"]) + (t("default") if i == 0 else "") + "\n    " + t(description)
+        )
 
-    @bindings.add("up")
-    def up(event):
-        nonlocal index
-        index = max(0, index - 1)
-
-    @bindings.add("down")
-    def down(event):
-        nonlocal index
-        index = min(1, index + 1)
-
-    @bindings.add("enter")
-    def enter(event):
-        event.app.exit(result=options[index])
-
-    @bindings.add("escape")
-    def back(event):
-        event.app.exit(result=None)
-
-    exit_bindings(bindings, lambda event: event.app.exit(exception=KeyboardInterrupt()))
-
-    def rows():
-        descriptions = [
-            "stronger_compression_may_lose_visible_detail",
-            "preserve_more_detail_slower_potentially_larger_files",
-        ]
-        result = []
-        for i, key in enumerate(options):
-            if i == index:
-                result.append(("[SetCursorPosition]", ""))
-            result.append(
-                (
-                    "class:selected" if i == index else "",
-                    ("❯ " if i == index else "  ")
-                    + t(PROFILES[key]["label"])
-                    + (t("default") if i == 0 else "")
-                    + "\n    "
-                    + t(descriptions[i])
-                    + "\n",
-                )
-            )
-        result[-1] = (result[-1][0], result[-1][1].rstrip("\n"))
-        return result
+    bindings, control = choice_menu(list(PROFILES), label)
 
     def audio_label():
         audio = info["audio"]
@@ -544,7 +515,6 @@ async def select_compression(info, downloads):
 
     video = info["video"]
     choice = info["choice"]
-    control = FormattedTextControl(rows, focusable=True, show_cursor=False)
     app = Application(
         layout=Layout(
             HSplit(

@@ -189,23 +189,18 @@ def resegment_subtitle_cues(
         if not chunks:
             continue
         duration = cue.end_ms - cue.start_ms
-        weights = [max(1, len(chunk)) for chunk in chunks]
-        total_weight = sum(weights)
-        elapsed_weight = 0
-        segment_start = cue.start_ms
-        for index, (chunk, weight) in enumerate(zip(chunks, weights)):
-            elapsed_weight += weight
-            if index == len(chunks) - 1:
-                segment_end = cue.end_ms
-            else:
-                segment_end = (
-                    cue.start_ms + (duration * elapsed_weight + total_weight // 2) // total_weight
-                )
-            if segment_end <= segment_start:
-                segment_end = min(cue.end_ms, segment_start + 1)
-            if segment_end > segment_start:
-                segmented.append(SubtitleCue(segment_start, segment_end, chunk))
-            segment_start = segment_end
+        if duration < len(chunks):
+            raise DownloadError()
+        total = sum(map(len, chunks))
+        elapsed = 0
+        start = cue.start_ms
+        for i, chunk in enumerate(chunks, 1):
+            elapsed += len(chunk)
+            ideal = cue.start_ms + (duration * elapsed + total // 2) // total
+            # Reserve at least one millisecond for each remaining chunk.
+            end = min(max(start + 1, ideal), cue.end_ms - (len(chunks) - i))
+            segmented.append(SubtitleCue(start, end, chunk))
+            start = end
     if not segmented:
         raise DownloadError("The subtitle could not be split into timed cues.")
     return segmented
@@ -325,29 +320,28 @@ def bound_timeline(cues, duration_ms):
     return adjusted
 
 
+def write_srt(target, cues):
+    target.write_text(
+        "\n\n".join(
+            f"{i}\n{format_srt_timestamp(c.start_ms)} --> "
+            f"{format_srt_timestamp(c.end_ms)}\n{c.text}"
+            for i, c in enumerate(cues, 1)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
 def prepare(source, target, duration, emit=None):
     try:
         original = parse_subtitle_cues(source, normalize=False)
         duration_ms = duration_milliseconds(duration)
         last_end = max((cue.end_ms for cue in original), default=0)
         adjusted = bound_timeline(original, duration_ms)
-        shortened_ms = max(0, last_end - duration_milliseconds(duration))
+        shortened_ms = max(0, last_end - duration_ms)
         original = normalize_subtitle_timeline(original)
         cues = resegment_subtitle_cues(original, 42)
-        # Millisecond rounding must not silently discard subtitle words.
-        if "".join(c.text for c in cues).replace(" ", "") != "".join(
-            c.text for c in original
-        ).replace(" ", ""):
-            raise DownloadError()
-        target.write_text(
-            "\n\n".join(
-                f"{i}\n{format_srt_timestamp(c.start_ms)} --> "
-                f"{format_srt_timestamp(c.end_ms)}\n{c.text}"
-                for i, c in enumerate(cues, 1)
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        write_srt(target, cues)
         validate_srt(target, duration)
         if adjusted and emit:
             emit(

@@ -97,8 +97,8 @@ def safe_text(text: str) -> str:
 def filename(title: str, video_id: str) -> str:
     title = re.sub(r'[<>:"/\\|?*]', "_", safe_text(title)).replace("..", "_").strip(" .")
     title = title or "YouTube video"
-    while len(title.encode("utf-8")) > 180:
-        title = title[:-1]
+    # Only the last code point can be partial at the byte boundary.
+    title = title[:180].encode("utf-8")[:180].decode("utf-8", errors="ignore")
     video_id = re.sub(r"[^A-Za-z0-9_-]", "", video_id)[:32] or "video"
     return f"{title} [{video_id}]"
 

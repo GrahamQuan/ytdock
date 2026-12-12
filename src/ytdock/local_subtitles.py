@@ -14,6 +14,7 @@ from .subtitles import (
     duration_milliseconds,
     format_srt_timestamp,
     parse_subtitle_timestamp,
+    write_srt,
 )
 
 
@@ -52,17 +53,10 @@ def prepare(path, target, duration, emit):
         cues.append(SubtitleCue(start, end, text))
         previous = end
     last_end = max((cue.end_ms for cue in cues), default=0)
-    adjusted = bound_timeline(cues, duration_milliseconds(duration))
-    shortened_ms = max(0, last_end - duration_milliseconds(duration))
-    target.write_text(
-        "\n\n".join(
-            f"{i}\n{format_srt_timestamp(c.start_ms)} --> "
-            f"{format_srt_timestamp(c.end_ms)}\n{c.text}"
-            for i, c in enumerate(cues, 1)
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    duration_ms = duration_milliseconds(duration)
+    adjusted = bound_timeline(cues, duration_ms)
+    shortened_ms = max(0, last_end - duration_ms)
+    write_srt(target, cues)
     if identity(path) != before:
         raise UserError(t("the_source_has_changed_or_is_unreadable_enter_it_again"))
     if adjusted:
@@ -72,7 +66,7 @@ def prepare(path, target, duration, emit):
                     "subtitle.tail_adjusted",
                     count=adjusted,
                     milliseconds=shortened_ms,
-                    duration=format_srt_timestamp(duration_milliseconds(duration)),
+                    duration=format_srt_timestamp(duration_ms),
                 )
             }
         )
@@ -86,21 +80,21 @@ def prepare(path, target, duration, emit):
 
 
 def preflight(directory, info, ffmpeg, ffprobe, pass_fds=()):
-    from .burn import capabilities, render_sample
+    from .burn import capabilities, render_samples
 
     capabilities(ffmpeg, ffprobe, directory, pass_fds)
     blocks = (directory / "captions.srt").read_text().strip().split("\n\n")
     # Every distinct cue is checked, including CJK, multiline text and long translated lines.
-    for text in dict.fromkeys("\n".join(b.splitlines()[2:]) for b in blocks):
-        if not render_sample(
+    texts = list(dict.fromkeys("\n".join(b.splitlines()[2:]) for b in blocks))
+    choice = info["choice"]
+    for start in range(0, len(texts), 512):
+        if not render_samples(
             directory,
-            text,
-            info["choice"]["width"],
-            info["choice"]["height"],
+            texts[start : start + 512],
+            choice["width"],
+            choice["height"],
             ffmpeg,
-            16,
             pass_fds,
-            strict=True,
         ):
             raise UserError(t("local_subtitles.overflow"))
 

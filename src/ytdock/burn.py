@@ -1,5 +1,6 @@
 """HEVC subtitle rendering, capability checks, progress and verification."""
 
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -8,7 +9,7 @@ from .core import UserError
 from .ffmpeg import codec_names, output
 from .i18n import t
 from .media import probe, run, verify, video_stream
-from .subtitles import validate_srt
+from .subtitles import SubtitleCue, validate_srt, write_srt
 
 STYLE = (
     "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,"
@@ -34,29 +35,52 @@ def subtitle_filter(path, font_size=16):
     )
 
 
-def render_sample(directory, text, width, height, ffmpeg, font_size, pass_fds=(), *, strict=False):
+def render_samples(directory, texts, width, height, ffmpeg, pass_fds=()):
+    # One full-size black frame per cue. bbox runs after grayscale conversion,
+    # so the threshold and inclusive coordinates match the raw-frame check.
+    result = sample_frames(directory, texts, width, height, ffmpeg, 16, pass_fds, boxes=True)
+    boxes = re.findall(
+        rb"lavfi.bbox.x1=(\d+)\nlavfi.bbox.x2=(\d+)\nlavfi.bbox.y1=(\d+)\nlavfi.bbox.y2=(\d+)",
+        result.stdout,
+    )
+    if glyph_failure(result) or len(boxes) != len(texts) or width % 2 or height % 2:
+        # Minimal FFmpeg builds may lack bbox or metadata. Recheck individually
+        # for those builds and for blank frames, preserving the original errors.
+        return all(
+            render_sample(directory, text, width, height, ffmpeg, 16, pass_fds, strict=True)
+            for text in texts
+        )
+    return all(inside(width, height, *map(int, box)) for box in boxes)
+
+
+def inside(width, height, left, right, top, bottom):
+    return left > 1 and right < width - 2 and top > 1 and bottom < height - 2
+
+
+def sample_frames(directory, texts, width, height, ffmpeg, font_size, pass_fds, *, boxes):
     sample = directory / "render-check.srt"
-    sample.write_text(f"1\n00:00:00,000 --> 00:00:01,000\n{text}\n", encoding="utf-8")
+    write_srt(sample, (SubtitleCue(i * 1000, (i + 1) * 1000, text) for i, text in enumerate(texts)))
+    filters = subtitle_filter(sample, font_size) + ",format=gray"
+    if boxes:
+        filters += ",bbox=min_val=100,metadata=print:file=-"
     args = [
         ffmpeg,
         "-v",
-        "info" if strict else "error",
+        "info",
         "-nostdin",
         "-f",
         "lavfi",
         "-i",
-        f"color=black:s={width}x{height}:d=1",
+        f"color=black:s={width}x{height}:r=1:d={len(texts)}",
         "-vf",
-        subtitle_filter(sample, font_size),
+        filters,
         "-frames:v",
-        "1",
-        "-pix_fmt",
-        "gray",
+        str(len(texts)),
         "-f",
-        "rawvideo",
+        "null" if boxes else "rawvideo",
         "-",
     ]
-    result = subprocess.run(
+    return subprocess.run(
         args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -65,22 +89,36 @@ def render_sample(directory, text, width, height, ffmpeg, font_size, pass_fds=()
         pass_fds=pass_fds,
         cwd=directory,
     )
-    if result.returncode or (
-        strict
-        and (
-            b"failed to find any fallback" in result.stderr.lower()
-            or b"fontselect: failed" in result.stderr.lower()
-        )
-    ):
-        raise UserError(t("local_subtitles.glyphs") if strict else t("subtitle.render_failed"))
-    pixels = result.stdout
 
-    bright = [i for i, value in enumerate(pixels) if value > 100]
-    if len(pixels) != width * height or not bright:
+
+def glyph_failure(result):
+    log = result.stderr.lower()
+    return (
+        result.returncode or b"failed to find any fallback" in log or b"fontselect: failed" in log
+    )
+
+
+def render_sample(directory, text, width, height, ffmpeg, font_size, pass_fds=(), *, strict=False):
+    result = sample_frames(
+        directory, [text], width, height, ffmpeg, font_size, pass_fds, boxes=False
+    )
+    if strict and glyph_failure(result):
+        raise UserError(t("local_subtitles.glyphs"))
+    pixels = result.stdout
+    if result.returncode or len(pixels) != width * height or not re.search(rb"[\x65-\xff]", pixels):
         raise UserError(t("local_subtitles.glyphs") if strict else t("subtitle.render_failed"))
-    xs = [i % width for i in bright]
-    ys = [i // width for i in bright]
-    return min(xs) > 1 and max(xs) < width - 2 and min(ys) > 1 and max(ys) < height - 2
+    # Only the two outer rows and columns on each side can violate the margin.
+    return all(
+        max(edge, default=0) <= 100
+        for edge in (
+            pixels[: 2 * width],
+            pixels[-2 * width :],
+            pixels[::width],
+            pixels[1::width],
+            pixels[width - 2 :: width],
+            pixels[width - 1 :: width],
+        )
+    )
 
 
 def capabilities(ffmpeg, ffprobe, directory, pass_fds=()):
@@ -275,6 +313,8 @@ def verify_rendered_frames(
             "-v",
             "error",
             "-nostdin",
+            # Preserve subtitle times after input seeking.
+            *(["-copyts"] if rendered else []),
             "-ss",
             f"{stamp:.6f}",
             "-protocol_whitelist",
@@ -284,58 +324,25 @@ def verify_rendered_frames(
             "-noautorotate",
             "-i",
             str(path),
+            "-map",
+            f"0:{source_index}" if path == source else "0:v:0",
         ]
         if rendered:
             args += ["-vf", subtitle_filter(directory / "captions.srt", font_size)]
-        args += [
-            "-map",
-            f"0:{source_index}" if path == source else "0:v:0",
-            "-frames:v",
-            "1",
-            "-pix_fmt",
-            "gray",
-            "-f",
-            "rawvideo",
-            "-",
-        ]
-        return run(args, pass_fds, cwd=directory)
+        return run(
+            args + ["-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+            pass_fds,
+            cwd=directory,
+        )
 
     checked = 0
     for stamp in stamps:
         plain = frame(source, stamp)
-        # Preserve subtitle times after input seeking; reset only after rendering.
-        args = [
-            ffmpeg,
-            "-v",
-            "error",
-            "-nostdin",
-            "-copyts",
-            "-ss",
-            f"{stamp:.6f}",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-format_whitelist",
-            FORMATS,
-            "-noautorotate",
-            "-i",
-            str(source),
-            "-map",
-            f"0:{source_index}",
-            "-vf",
-            subtitle_filter(directory / "captions.srt", font_size),
-            "-frames:v",
-            "1",
-            "-pix_fmt",
-            "gray",
-            "-f",
-            "rawvideo",
-            "-",
-        ]
-        expected = run(args, pass_fds, cwd=directory)
+        expected = frame(source, stamp, rendered=True)
         actual = frame(directory / "subtitled.mp4", stamp)
         if not (len(plain) == len(expected) == len(actual) == choice["width"] * choice["height"]):
             raise UserError(t("subtitle.render_failed"))
-        mask = [i for i, (a, b) in enumerate(zip(plain, expected)) if abs(a - b) > 40]
+        mask = changed_pixels(plain, expected)
         if not mask:
             continue
         rendered_error = sum(abs(actual[i] - expected[i]) for i in mask)
@@ -345,3 +352,13 @@ def verify_rendered_frames(
         checked += 1
     if not checked:
         raise UserError(t("subtitle.render_failed"))
+
+
+def changed_pixels(plain, expected):
+    """Skip unchanged runs in native bytes comparisons before testing individual pixels."""
+    mask = []
+    for start in range(0, len(plain), 256):
+        left, right = plain[start : start + 256], expected[start : start + 256]
+        if left != right:
+            mask.extend(start + i for i, (a, b) in enumerate(zip(left, right)) if abs(a - b) > 40)
+    return mask

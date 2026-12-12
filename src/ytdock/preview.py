@@ -303,6 +303,10 @@ def compatible_audio(audio):
     )
 
 
+def filter_names(available):
+    return set(re.findall(r"^[ \t]*[.A-Z]+[ \t]+(\w+)[ \t]+\S+->\S+", available, re.MULTILINE))
+
+
 def color_filters(video):
     primaries, transfer, matrix = [video.get(k) for k in COLOR]
     sides = video.get("side_data_list", [])
@@ -601,10 +605,7 @@ def write_preview(
         if forced:
             needed.add("overlay" if forced["codec_name"] in BITMAP_SUBTITLES else "ass")
         available = invoke([ffmpeg, "-v", "error", "-filters"]).decode()
-        available_filters = set(
-            re.findall(r"^[ \t]*[.A-Z]+[ \t]+(\w+)[ \t]+\S+->\S+", available, re.MULTILINE)
-        )
-        missing = sorted(needed - available_filters)
+        missing = sorted(needed - filter_names(available))
         if missing:
             raise UserError(t("preview.filters", filters=", ".join(missing)))
         if forced:
